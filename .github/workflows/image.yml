@@ -242,7 +242,8 @@ jobs:
             sleep 1
           done
           test "$(docker inspect "$SMOKE_CONTAINER" --format '{{.State.Health.Status}}')" = "healthy"
-          test -f "$SMOKE_DATA/hub.db"
+          # The host runner cannot traverse the 0700 directory owned by UID 10001.
+          docker exec "$SMOKE_CONTAINER" test -f /app/data/hub.db
 
           docker restart "$SMOKE_CONTAINER" >/dev/null
           for _ in $(seq 1 20); do
