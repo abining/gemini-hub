@@ -55,6 +55,7 @@ export function createAdminController({
   confirmDialog,
   onPoolChanged,
   onPoolMetaUpdate,
+  onTabChange = null,
   closeMobileSidebar,
 }) {
   const els = {
@@ -156,6 +157,7 @@ export function createAdminController({
   const state = {
     activeTab: "dashboard",
     editingAccountId: null,
+    creatingPairingToken: false,
     logsOffset: 0,
     logsLimit: 50,
     lastLogsCount: 0,
@@ -947,10 +949,68 @@ export function createAdminController({
     for (const btn of [...els.sideLinks, ...els.mobileTabs]) {
       btn.classList.toggle("is-active", btn.dataset.adminTab === tabName);
     }
+    if (typeof onTabChange === "function") {
+      onTabChange(tabName);
+    }
     if (typeof closeMobileSidebar === "function") {
       closeMobileSidebar();
     }
     return loadActiveTab();
+  }
+
+  async function handleCreatePairingTokenSubmit(e) {
+    e.preventDefault();
+    if (state.creatingPairingToken) return;
+
+    clearAdminError();
+    const accountId = els.pairingAccountSelect.value.trim() || null;
+    const label = accountId ? null : (els.pairingLabelInput.value.trim() || null);
+    state.creatingPairingToken = true;
+    els.createPairingTokenBtn.disabled = true;
+
+    let created = false;
+    try {
+      const res = await api.post("/api/admin/extension/pairing-tokens", {
+        account_id: accountId,
+        label,
+      });
+      if (!res || typeof res.pairing_token !== "string" || !res.pairing_token) {
+        throw new Error("服务端未返回有效配对令牌");
+      }
+      const tok = res.token || {};
+      const origin =
+        typeof globalThis.window !== "undefined" &&
+        globalThis.window.location &&
+        globalThis.window.location.origin
+          ? globalThis.window.location.origin
+          : "";
+      els.pairingServiceUrl.textContent = origin;
+      els.oneTimePairingToken.textContent = res.pairing_token;
+      const modeDesc = tok.account_id
+        ? `模式：刷新已有账号 ${tok.account_id}（保留原有配置）`
+        : "模式：导入为新账号（默认禁用，导入后请先探测再手动启用）";
+      const expDesc = tok.expires_at ? ` · 有效期至 ${formatTimestamp(tok.expires_at)}` : "";
+      els.oneTimePairingMeta.textContent = `${modeDesc}${expDesc}`;
+      els.oneTimePairingBanner.classList.remove("is-hidden");
+      if (!accountId) {
+        els.pairingLabelInput.value = "";
+      }
+      created = true;
+      toast("一次性配对令牌已生成（5 分钟有效）", "ok");
+    } catch (err) {
+      const msg = err?.message || "生成配对令牌失败";
+      showAdminError(msg);
+      toast(msg, "error");
+    } finally {
+      state.creatingPairingToken = false;
+      els.createPairingTokenBtn.disabled = false;
+    }
+
+    if (created) {
+      await loadAccounts().catch((refreshErr) => {
+        toast(`配对令牌已生成，但刷新列表失败：${refreshErr?.message || "请手动刷新"}`, "error");
+      });
+    }
   }
 
   function bindEvents() {
@@ -973,42 +1033,7 @@ export function createAdminController({
 
     // Browser extension pairing tokens
     els.pairingAccountSelect.addEventListener("change", syncPairingModeUI);
-    els.pairingTokenForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const accountId = els.pairingAccountSelect.value.trim() || null;
-      const label = accountId ? null : (els.pairingLabelInput.value.trim() || null);
-      els.createPairingTokenBtn.disabled = true;
-      try {
-        const res = await api.post("/api/admin/extension/pairing-tokens", {
-          account_id: accountId,
-          label,
-        });
-        const tok = res.token || {};
-        const origin =
-          typeof globalThis.window !== "undefined" &&
-          globalThis.window.location &&
-          globalThis.window.location.origin
-            ? globalThis.window.location.origin
-            : "";
-        els.pairingServiceUrl.textContent = origin;
-        els.oneTimePairingToken.textContent = res.pairing_token || "";
-        const modeDesc = tok.account_id
-          ? `模式：刷新已有账号 ${tok.account_id}（保留原有配置）`
-          : "模式：导入为新账号（默认禁用，导入后请先探测再手动启用）";
-        const expDesc = tok.expires_at ? ` · 有效期至 ${formatTimestamp(tok.expires_at)}` : "";
-        els.oneTimePairingMeta.textContent = `${modeDesc}${expDesc}`;
-        els.oneTimePairingBanner.classList.remove("is-hidden");
-        if (!accountId) {
-          els.pairingLabelInput.value = "";
-        }
-        await loadAccounts();
-        toast("一次性配对令牌已生成（5 分钟有效）", "ok");
-      } catch (err) {
-        toast(err.message || "生成配对令牌失败", "error");
-      } finally {
-        els.createPairingTokenBtn.disabled = false;
-      }
-    });
+    els.pairingTokenForm.addEventListener("submit", handleCreatePairingTokenSubmit);
 
     els.copyPairingUrlBtn.addEventListener("click", async () => {
       const val = els.pairingServiceUrl.textContent;
@@ -1153,10 +1178,13 @@ export function createAdminController({
   bindEvents();
 
   return {
+    supportsExtensionPairing: true,
     switchTab,
     loadActiveTab,
     setServiceInfo,
     reset() {
+      state.creatingPairingToken = false;
+      els.createPairingTokenBtn.disabled = false;
       clearOneTimeKey();
       clearOneTimePairingToken();
       clearAdminError();

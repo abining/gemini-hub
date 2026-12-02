@@ -74,6 +74,9 @@ def test_unauthenticated_shell_accessible_while_api_remains_protected(web_client
     assert res.headers.get("X-Content-Type-Options") == "nosniff"
     assert res.headers.get("X-Frame-Options") == "DENY"
     assert res.headers.get("Cache-Control") == "no-store"
+    assert res.headers.get("CDN-Cache-Control") == "no-store"
+    assert re.search(r'src="/assets/v/[0-9a-f]{12}/app\.js"', res.text)
+    assert re.search(r'href="/assets/v/[0-9a-f]{12}/styles\.css"', res.text)
 
     # Public metadata endpoints work
     status_res = client.get("/api/auth/status")
@@ -110,18 +113,37 @@ def test_unauthenticated_shell_accessible_while_api_remains_protected(web_client
 def test_asset_allowlist_traversal_and_api_404_not_swallowed(web_client):
     app, client = web_client
 
-    # All allowlisted assets resolve 200 with security headers
+    home = client.get("/")
+    ver_match = re.search(r'src="/assets/v/([0-9a-f]{12})/app\.js"', home.text)
+    assert ver_match is not None
+    asset_version = ver_match.group(1)
+
+    # All allowlisted assets resolve 200 with security headers (both versioned and legacy unversioned)
     for asset_path, (_rel, expected_mime) in _ALLOWED_ASSETS.items():
+        rv = client.get(f"/assets/v/{asset_version}/{asset_path}")
+        assert rv.status_code == 200, f"Versioned asset failed: {asset_path}"
+        assert expected_mime.split(";")[0] in rv.headers["content-type"]
+        assert rv.headers.get("X-Content-Type-Options") == "nosniff"
+        assert "Content-Security-Policy" in rv.headers
+        assert "immutable" in rv.headers.get("Cache-Control", "")
+
         r = client.get(f"/assets/{asset_path}")
         assert r.status_code == 200, f"Allowlisted asset failed: {asset_path}"
         assert expected_mime.split(";")[0] in r.headers["content-type"]
         assert r.headers.get("X-Content-Type-Options") == "nosniff"
         assert "Content-Security-Policy" in r.headers
+        assert r.headers.get("Cache-Control") == "no-store"
+        assert r.headers.get("CDN-Cache-Control") == "no-store"
 
-    # Traversal and non-allowlisted paths MUST return 404
+    # Traversal, stale/invalid version tags, and non-allowlisted paths MUST return 404
     for bad_path in (
         "/assets/../hub/db.py",
         "/assets/%2e%2e/hub/main.py",
+        f"/assets/v/{asset_version}/../hub/db.py",
+        f"/assets/v/{asset_version}/index.html",
+        f"/assets/v/{asset_version}/does-not-exist.js",
+        "/assets/v/000000000000/admin.js",
+        "/assets/v/not-a-hash/admin.js",
         "/assets/index.html",
         "/assets/vendor/dompurify/LICENSE",
         "/assets/does-not-exist.js",
@@ -129,6 +151,8 @@ def test_asset_allowlist_traversal_and_api_404_not_swallowed(web_client):
     ):
         r = client.get(bad_path)
         assert r.status_code == 404, f"Expected 404 on {bad_path}, got {r.status_code}"
+        if bad_path.startswith("/assets/v/"):
+            assert r.headers.get("Cache-Control") == "no-store"
 
     # Unknown API & OpenAI endpoints MUST NOT be swallowed by frontend
     for api_404 in ("/api/nonexistent", "/api/admin/nonexistent", "/v1/nonexistent"):
@@ -281,3 +305,39 @@ def test_missing_web_dir_returns_404_cleanly(tmp_path: Path):
     with TestClient(dummy) as client:
         assert client.get("/").status_code == 404
         assert client.get("/assets/app.js").status_code == 404
+        assert client.get("/assets/v/000000000000/app.js").status_code == 404
+
+
+def test_asset_version_rotates_on_js_change_and_rejects_stale_hash(tmp_path: Path):
+    import shutil
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    web_copy = tmp_path / "web"
+    shutil.copytree(WEB_DIR, web_copy)
+    app = FastAPI()
+    mount_frontend(app, web_dir=web_copy)
+
+    with TestClient(app) as client:
+        res1 = client.get("/")
+        assert res1.status_code == 200
+        m1 = re.search(r'src="/assets/v/([0-9a-f]{12})/app\.js"', res1.text)
+        assert m1 is not None
+        ver1 = m1.group(1)
+        assert client.get(f"/assets/v/{ver1}/admin.js").status_code == 200
+
+        # Simulate deployment modifying admin.js only
+        admin_js = web_copy / "assets" / "admin.js"
+        admin_js.write_text(admin_js.read_text(encoding="utf-8") + "\n// updated-build\n", encoding="utf-8")
+
+        res2 = client.get("/")
+        assert res2.status_code == 200
+        m2 = re.search(r'src="/assets/v/([0-9a-f]{12})/app\.js"', res2.text)
+        assert m2 is not None
+        ver2 = m2.group(1)
+        assert ver2 != ver1
+        assert client.get(f"/assets/v/{ver2}/admin.js").status_code == 200
+        # Old version hash MUST fail-closed with 404 so stale/mismatched assets cannot mix
+        stale = client.get(f"/assets/v/{ver1}/admin.js")
+        assert stale.status_code == 404
+        assert stale.headers.get("Cache-Control") == "no-store"

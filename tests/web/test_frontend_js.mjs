@@ -978,15 +978,19 @@ test("Admin controller generates pairing tokens, supports refresh target selecti
   };
 
   try {
+    const tabChanges = [];
     const api = createApiClient({ fetchImpl: mockFetch });
     api.setCsrfToken("csrf-admin-pair");
     const ctrl = createAdminController({
       api,
       toast: () => {},
       confirmDialog: async () => true,
+      onTabChange: (tab) => tabChanges.push(tab),
     });
 
+    assert.equal(ctrl.supportsExtensionPairing, true);
     await ctrl.switchTab("accounts");
+    assert.deepEqual(tabChanges, ["accounts"]);
     assert.equal(baseDoc.getElementById("pairing-account-select").children.length, 2);
     assert.equal(baseDoc.getElementById("pairing-tokens-wrap").classList.contains("is-hidden"), false);
 
@@ -1007,6 +1011,126 @@ test("Admin controller generates pairing tokens, supports refresh target selecti
     ctrl.reset();
     assert.equal(baseDoc.getElementById("one-time-pairing-token").textContent, "");
     assert.equal(baseDoc.getElementById("one-time-pairing-banner").classList.contains("is-hidden"), true);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});
+
+test("Admin pairing submit guards against double submission, preserves token on refresh failure, and syncs admin hash", async () => {
+  const baseDoc = createControllerMockDocument();
+  baseDoc.querySelectorAll = () => [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const win = { location: { origin: "https://hub.example.com", hash: "#/admin/dashboard" } };
+  globalThis.document = baseDoc;
+  globalThis.window = win;
+
+  const postGate = deferred();
+  let postCount = 0;
+  let failAccountsRefresh = true;
+  const toasts = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    if (url === "/api/admin/accounts" && method === "GET") {
+      if (failAccountsRefresh) {
+        return new Response(JSON.stringify({ detail: "Temporary accounts refresh failure" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ accounts: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/api/admin/extension/pairing-tokens" && method === "GET") {
+      return new Response(JSON.stringify({ tokens: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/api/admin/extension/pairing-tokens" && method === "POST") {
+      postCount += 1;
+      await postGate.promise;
+      return new Response(
+        JSON.stringify({
+          pairing_token: "ghub_pair_synthetic_reentrancy_ok",
+          ttl_seconds: 300,
+          token: { id: "pair_r1", account_id: null, mode: "create_disabled", label: "A", expires_at: 1700000500 },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (url === "/api/info") {
+      return new Response(JSON.stringify({ version: "0.1.0", capabilities: { streaming: true } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/health") {
+      return new Response(JSON.stringify({ status: "ok", ready: false, pool: { ready: false, reason: "no_enabled_accounts" } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/api/auth/status") {
+      return new Response(JSON.stringify({ initialized: true, authenticated: true, csrf_token: "csrf-sync" }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  try {
+    const api = createApiClient({ fetchImpl: mockFetch });
+    api.setCsrfToken("csrf-pair-guard");
+    const ctrl = createAdminController({
+      api,
+      toast: (msg, kind) => toasts.push({ msg, kind }),
+      confirmDialog: async () => true,
+      onTabChange: (tab) => {
+        win.location.hash = `#/admin/${tab}`;
+      },
+    });
+
+    await ctrl.switchTab("accounts");
+    assert.equal(win.location.hash, "#/admin/accounts");
+
+    let defaultPreventedCount = 0;
+    const fakeEvent = {
+      preventDefault() {
+        defaultPreventedCount += 1;
+      },
+    };
+    const firstSubmit = baseDoc.getElementById("pairing-token-form").trigger("submit", fakeEvent);
+    const secondSubmit = baseDoc.getElementById("pairing-token-form").trigger("submit", fakeEvent);
+    assert.equal(defaultPreventedCount, 2);
+    assert.equal(baseDoc.getElementById("create-pairing-token-btn").disabled, true);
+
+    postGate.resolve();
+    await Promise.all([firstSubmit, secondSubmit]);
+
+    assert.equal(postCount, 1);
+    assert.equal(baseDoc.getElementById("create-pairing-token-btn").disabled, false);
+    assert.equal(baseDoc.getElementById("one-time-pairing-token").textContent, "ghub_pair_synthetic_reentrancy_ok");
+    assert.equal(baseDoc.getElementById("one-time-pairing-banner").classList.contains("is-hidden"), false);
+    assert.ok(toasts.some((t) => t.kind === "ok" && t.msg.includes("已生成")));
+    assert.ok(toasts.some((t) => t.kind === "error" && t.msg.includes("刷新列表失败")));
+
+    // Verify bootstrapApp keeps hash synced via sidebarPoolPill / admin tab transitions
+    failAccountsRefresh = false;
+    const appDoc = createControllerMockDocument();
+    appDoc.querySelectorAll = () => [];
+    globalThis.document = appDoc;
+    const appWin = { location: { origin: "https://hub.example.com", hash: "#/admin/dashboard" } };
+    globalThis.window = appWin;
+
+    const app = bootstrapApp({
+      doc: appDoc,
+      win: appWin,
+      fetchImpl: mockFetch,
+      markdownRenderer: makeFakeMarkdown(),
+      chatControllerFactory: () => ({
+        init: async () => {},
+        applyCapabilities: () => {},
+        refreshModelsAndPool: async () => {},
+        refreshAccountLabels: async () => {},
+        reset: () => {},
+      }),
+      autoStart: false,
+    });
+    await app.start();
+    assert.equal(appWin.location.hash, "#/admin/dashboard");
+    await appDoc.getElementById("sidebar-pool-pill").trigger("click");
+    assert.equal(appWin.location.hash, "#/admin/accounts");
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;

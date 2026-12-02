@@ -137,8 +137,24 @@ export function bootstrapApp({
   const toast = createToastManager(targetDoc.getElementById("toast-container"), targetDoc);
   const { confirmDialog, promptDialog } = createDialogManager(targetDoc);
 
+  const VALID_ADMIN_TABS = new Set(["dashboard", "accounts", "keys", "logs", "settings"]);
   let currentMode = "chat";
+  let currentAdminTab = "dashboard";
   let lockoutTimer = null;
+
+  function syncHash(nextHash) {
+    if (!targetWin || !targetWin.location) return;
+    if (targetWin.location.hash !== nextHash) {
+      targetWin.location.hash = nextHash;
+    }
+  }
+
+  function resolveAdminTabFromHash(rawHash) {
+    const hash = String(rawHash || "").toLowerCase();
+    if (!hash.startsWith("#/admin/")) return null;
+    const tab = hash.replace("#/admin/", "").split("/")[0];
+    return VALID_ADMIN_TABS.has(tab) ? tab : "dashboard";
+  }
 
   function openMobileSidebar() {
     els.sidebar.classList.add("is-open");
@@ -295,8 +311,32 @@ export function bootstrapApp({
       ]);
     },
     onPoolMetaUpdate: updateSidebarPoolStatus,
+    onTabChange: (tabName) => {
+      if (VALID_ADMIN_TABS.has(tabName)) {
+        currentAdminTab = tabName;
+      }
+      if (currentMode === "admin" && tabName) {
+        syncHash(`#/admin/${tabName}`);
+      }
+    },
     closeMobileSidebar,
   });
+
+  if (adminControllerFactory === createAdminController && !adminController?.supportsExtensionPairing) {
+    const pairingForm = targetDoc.getElementById("pairing-token-form");
+    if (pairingForm && typeof pairingForm.addEventListener === "function") {
+      pairingForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const alertBox = targetDoc.getElementById("admin-alert");
+        const alertText = targetDoc.getElementById("admin-alert-text");
+        if (alertBox && alertText) {
+          alertText.textContent = "检测到前端脚本版本不一致，请强制刷新页面后重试。";
+          alertBox.classList.remove("is-hidden");
+        }
+        toast("前端脚本版本不一致，请强制刷新页面后重试", "error");
+      });
+    }
+  }
 
   async function enterWorkspace() {
     els.boot.classList.add("is-hidden");
@@ -304,10 +344,9 @@ export function bootstrapApp({
     els.retryLogoutBtn.classList.add("is-hidden");
     els.workspace.classList.remove("is-hidden");
 
-    const hash = (targetWin.location.hash || "").toLowerCase();
-    if (hash.startsWith("#/admin/")) {
-      const tab = hash.replace("#/admin/", "").split("/")[0];
-      switchMode("admin", { adminTab: tab || "dashboard" });
+    const adminTab = resolveAdminTabFromHash(targetWin.location.hash);
+    if (adminTab) {
+      switchMode("admin", { adminTab });
       await chatController.init().catch(() => {});
     } else {
       switchMode("chat");
@@ -416,17 +455,30 @@ export function bootstrapApp({
     els.mobileBackdrop.addEventListener("click", closeMobileSidebar);
 
     els.navChatBtn.addEventListener("click", () => {
-      targetWin.location.hash = "#/chat";
+      syncHash("#/chat");
       switchMode("chat");
     });
     els.navAdminBtn.addEventListener("click", () => {
-      targetWin.location.hash = "#/admin/dashboard";
       switchMode("admin", { adminTab: "dashboard" });
     });
     els.sidebarPoolPill.addEventListener("click", () => {
       switchMode("admin", { adminTab: "accounts" });
       closeMobileSidebar();
     });
+
+    if (typeof targetWin.addEventListener === "function") {
+      targetWin.addEventListener("hashchange", () => {
+        if (!api.getCsrfToken()) return;
+        const adminTab = resolveAdminTabFromHash(targetWin.location.hash);
+        if (adminTab) {
+          if (currentMode !== "admin" || currentAdminTab !== adminTab) {
+            switchMode("admin", { adminTab });
+          }
+        } else if (String(targetWin.location.hash || "").toLowerCase() === "#/chat" && currentMode !== "chat") {
+          switchMode("chat");
+        }
+      });
+    }
 
     els.toggleLoginPwdBtn.addEventListener("click", () => {
       const hidden = els.loginPassword.type === "password";
