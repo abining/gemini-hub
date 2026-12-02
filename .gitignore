@@ -1,0 +1,63 @@
+# Python / uv / test caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.python-version
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+.cursor/
+
+# Local secrets, environment files, and runtime data (never commit)
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+*.crt
+data/
+backups/
+cookies/
+cache/
+.rollback/
+config/*.yaml
+!config/*.example.yaml
+config.debug.yaml
+tmp/
+
+# Build / image archive artifacts and local upstream clones
+*.tar
+*.tar.gz
+*.tgz
+dist/
+build/
+*.log
+work/upstream/
+
+# Private project coordination, deployment evidence and local tooling
+/work/
+/outputs/
+/specs/
+/.specify/
+/.agents/
+/AGENTS.md
+/source/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.mdb
+*.sock
+*.p12
+*.pfx
+compose.override.yaml

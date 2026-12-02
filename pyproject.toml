@@ -1,0 +1,32 @@
+[project]
+name = "gemini-hub"
+version = "0.1.0"
+description = "Self-hosted multi-account Gemini APP gateway and Chinese web application"
+license = { file = "LICENSE" }
+requires-python = ">=3.13"
+dependencies = [
+  "cryptography>=44.0.0",
+  "curl-cffi>=0.16.2",
+  "fastapi>=0.141.1",
+  "gemini-webapi==2.1.1",
+  "httptools>=0.8.0",
+  "jsonschema>=4.26.0",
+  "lmdb>=2.3.0",
+  "loguru>=0.7.3",
+  "orjson>=3.11.9",
+  "pydantic-settings[yaml]>=2.15.0",
+  "referencing>=0.37.0",
+  "regex>=2026.7.19",
+  "uvicorn>=0.52.4",
+  "uvloop>=0.22.1; sys_platform != 'win32'",
+]
+
+[project.optional-dependencies]
+dev = ["httpx2", "pytest"]
+
+[dependency-groups]
+dev = ["gemini-hub[dev]"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

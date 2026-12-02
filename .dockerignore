@@ -1,0 +1,61 @@
+# Version control and CI metadata
+.git
+.github/*
+!.github/workflows
+.github/workflows/*
+!.github/workflows/image.yml
+.agents
+.specify
+
+# Virtual environments, caches, and tests
+.venv
+__pycache__
+*.py[cod]
+*$py.class
+*.egg-info
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.python-version
+tests/
+scripts/tests/
+
+# Editor / OS junk
+.DS_Store
+.vscode
+.idea
+.cursor
+
+# Secrets, runtime data, and local reference workspaces (never bake into image)
+.env
+.env.*
+!.env.example
+secrets/
+data/
+backups/
+cookies/
+cache/
+.rollback/
+config/
+config.debug.yaml
+tmp/
+dist/
+build/
+source/
+*.key
+*.pem
+*.crt
+*.db
+*.db-wal
+*.db-shm
+*.mdb
+
+# Documentation and coordination work files excluded from runtime image
+docs/
+specs/
+work/
+outputs/
+*.tar
+*.tar.gz
+*.tgz
+*.log

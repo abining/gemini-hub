@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Hub · 多账号对话网关</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div id="app-boot" class="boot-screen">
+    <div class="boot-card">
+      <img src="/assets/favicon.svg" alt="Gemini Hub" class="brand-logo">
+      <div class="boot-title">Gemini Hub</div>
+      <div class="boot-subtitle">正在检查服务状态与会话...</div>
+    </div>
+  </div>
+
+  <!-- Auth Shell (Setup / Login) -->
+  <main id="auth-shell" class="auth-shell is-hidden" aria-label="身份认证">
+    <section class="auth-card">
+      <header class="auth-header">
+        <div class="brand-row">
+          <img src="/assets/favicon.svg" alt="Gemini Hub" class="brand-logo">
+          <div>
+            <h1 id="auth-brand-title" class="auth-title">Gemini Hub</h1>
+            <p id="auth-brand-subtitle" class="auth-subtitle">自托管多账号 Gemini 对话网关</p>
+          </div>
+        </div>
+        <div class="auth-meta-pills">
+          <span id="auth-version-pill" class="pill pill-neutral">v0.1.0</span>
+          <span id="auth-health-pill" class="pill pill-neutral">检查中</span>
+        </div>
+      </header>
+
+      <div id="auth-alert" class="alert alert-error is-hidden" role="alert"></div>
+      <button id="retry-logout-btn" type="button" class="btn btn-danger-ghost btn-block is-hidden">重试退出登录</button>
+
+      <!-- Setup form (when initialized === false) -->
+      <form id="setup-form" class="auth-form is-hidden" novalidate>
+        <div class="form-intro">
+          <h2>首次初始化管理员密码</h2>
+          <p class="muted">请设置不少于 8 位的管理员登录密码。此密码仅用于管理本网关与对话工作台，不收集 Google 账号密码。</p>
+        </div>
+        <label class="field">
+          <span class="field-label">管理员密码（至少 8 位）</span>
+          <input id="setup-password" type="password" autocomplete="new-password" minlength="8" maxlength="256" required placeholder="请输入至少 8 位密码">
+        </label>
+        <label class="field">
+          <span class="field-label">确认密码</span>
+          <input id="setup-password-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="256" required placeholder="请再次输入密码">
+        </label>
+        <button id="setup-submit-btn" type="submit" class="btn btn-primary btn-block">完成初始化并进入系统</button>
+      </form>
+
+      <!-- Login form (when initialized === true) -->
+      <form id="login-form" class="auth-form is-hidden" novalidate>
+        <div class="form-intro">
+          <h2>管理员登录</h2>
+          <p class="muted">会话采用同源 HttpOnly Cookie 与 CSRF 校验；连续输错密码将触发短暂登录锁定。</p>
+        </div>
+        <label class="field">
+          <span class="field-label">管理员密码</span>
+          <div class="password-input-row">
+            <input id="login-password" type="password" autocomplete="current-password" maxlength="256" required placeholder="请输入管理员密码">
+            <button id="toggle-login-password" type="button" class="btn btn-ghost btn-sm">显示</button>
+          </div>
+        </label>
+        <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">登录</button>
+      </form>
+
+      <footer class="auth-footer">
+        <p id="auth-license-note" class="muted-xs"></p>
+        <p class="muted-xs top-gap">
+          <a id="auth-source-link" href="/source" download="gemini-hub-source.tar.gz">下载对应源码归档（AGPL-3.0）</a>
+        </p>
+      </footer>
+    </section>
+  </main>
+
+  <!-- Main Workspace -->
+  <div id="workspace" class="workspace is-hidden">
+    <div id="mobile-backdrop" class="mobile-backdrop is-hidden" aria-hidden="true"></div>
+
+    <!-- Left Navigation / History Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="对话历史与导航">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <img src="/assets/favicon.svg" alt="Gemini Hub" class="brand-logo-sm">
+          <div class="brand-texts">
+            <span class="brand-name">Gemini Hub</span>
+            <span id="sidebar-version" class="brand-ver">v0.1.0</span>
+          </div>
+        </div>
+        <button id="close-sidebar-btn" type="button" class="btn btn-ghost btn-icon mobile-only" aria-label="关闭侧栏">✕</button>
+      </div>
+
+      <nav class="mode-switch" aria-label="主工作区切换">
+        <button id="nav-chat-btn" type="button" class="mode-btn is-active" data-mode="chat">对话工作台</button>
+        <button id="nav-admin-btn" type="button" class="mode-btn" data-mode="admin">管理后台</button>
+      </nav>
+
+      <div id="chat-sidebar-section" class="sidebar-chat-section">
+        <div class="sidebar-actions">
+          <button id="new-chat-btn" type="button" class="btn btn-primary btn-block">+ 新建对话</button>
+          <input id="chat-search-input" type="search" class="search-input" placeholder="筛选对话标题..." aria-label="筛选对话">
+        </div>
+        <div id="conversation-list" class="conversation-list" role="list"></div>
+      </div>
+
+      <div id="admin-sidebar-section" class="sidebar-admin-section is-hidden">
+        <div class="admin-nav-label">管理模块</div>
+        <div id="admin-side-links" class="admin-side-links">
+          <button type="button" class="admin-side-link is-active" data-admin-tab="dashboard">运行仪表盘</button>
+          <button type="button" class="admin-side-link" data-admin-tab="accounts">账号池管理</button>
+          <button type="button" class="admin-side-link" data-admin-tab="keys">API 密钥</button>
+          <button type="button" class="admin-side-link" data-admin-tab="logs">脱敏请求日志</button>
+          <button type="button" class="admin-side-link" data-admin-tab="settings">系统设置与能力</button>
+        </div>
+      </div>
+
+      <footer class="sidebar-footer">
+        <button id="sidebar-pool-pill" type="button" class="pool-status-btn" title="点击前往账号管理">
+          <span id="sidebar-pool-dot" class="status-dot"></span>
+          <span id="sidebar-pool-text" class="pool-status-text">检查账号池...</span>
+        </button>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">退出</button>
+      </footer>
+      <div class="sidebar-footer">
+        <a id="workspace-source-link" class="muted-xs" href="/source" download="gemini-hub-source.tar.gz">下载对应源码（AGPL-3.0）</a>
+      </div>
+    </aside>
+
+    <!-- Chat Main Panel -->
+    <section id="chat-view" class="main-panel" aria-label="对话区">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="open-sidebar-btn" type="button" class="btn btn-ghost btn-icon mobile-only" aria-label="打开侧栏">☰</button>
+          <div class="chat-title-wrap">
+            <h2 id="active-chat-title" class="chat-title">未选择对话</h2>
+            <div class="chat-submeta">
+              <span id="affinity-badge" class="pill pill-neutral">自动调度</span>
+              <button id="reset-affinity-chip" type="button" class="btn btn-ghost btn-xs is-hidden" title="在下次发送消息时解除当前对话的账号亲和并重新调度">重置会话亲和</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="inline-select-wrap" aria-label="模型选择">
+            <span class="select-label">模型</span>
+            <select id="model-select" class="select-input">
+              <option value="">默认 / 自动调度</option>
+            </select>
+          </label>
+          <div class="topbar-btns">
+            <button id="rename-chat-btn" type="button" class="btn btn-ghost btn-sm" disabled>重命名</button>
+            <button id="pin-chat-btn" type="button" class="btn btn-ghost btn-sm" disabled>置顶</button>
+            <button id="export-md-btn" type="button" class="btn btn-ghost btn-sm" disabled>导出 MD</button>
+            <button id="export-json-btn" type="button" class="btn btn-ghost btn-sm" disabled>导出 JSON</button>
+            <button id="delete-chat-btn" type="button" class="btn btn-danger-ghost btn-sm" disabled>删除</button>
+          </div>
+        </div>
+      </header>
+
+      <div id="pool-warning-banner" class="banner banner-warn is-hidden" role="status">
+        <div class="banner-body">
+          <strong id="pool-warning-title">账号池当前未就绪</strong>
+          <p id="pool-warning-desc" class="banner-desc"></p>
+        </div>
+        <button id="goto-accounts-btn" type="button" class="btn btn-primary btn-sm">前往账号管理</button>
+      </div>
+
+      <div id="messages-scroll" class="messages-scroll">
+        <div id="chat-empty-state" class="empty-state">
+          <div class="empty-card">
+            <img src="/assets/favicon.svg" alt="Gemini Hub" class="brand-logo">
+            <h3>开始新的多账号 Gemini 对话</h3>
+            <p class="muted">左侧可创建、置顶、重命名、导出或删除本地对话记录（删除操作不会改动 Google 账号远程历史）。</p>
+            <div id="empty-pool-hint" class="empty-note is-hidden"></div>
+          </div>
+        </div>
+        <div id="messages-list" class="messages-list"></div>
+      </div>
+
+      <div id="chat-error-banner" class="banner banner-error is-hidden" role="alert">
+        <div class="banner-body">
+          <strong id="chat-error-title">请求失败</strong>
+          <p id="chat-error-desc" class="banner-desc"></p>
+        </div>
+        <div class="banner-actions">
+          <button id="retry-reset-session-btn" type="button" class="btn btn-primary btn-sm is-hidden">重置会话亲和并重发</button>
+          <button id="dismiss-chat-error-btn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+        </div>
+      </div>
+
+      <footer class="composer-dock">
+        <div class="composer-toolbar">
+          <div class="composer-flags">
+            <button id="attachment-btn" type="button" class="btn btn-ghost btn-xs capability-disabled" disabled aria-disabled="true" title="当前服务端禁用附件上传">📎 附件（已禁用）</button>
+            <button id="image-gen-btn" type="button" class="btn btn-ghost btn-xs capability-disabled" disabled aria-disabled="true" title="当前服务端禁用图像生成">🖼 生图（已禁用）</button>
+            <label class="checkbox-pill">
+              <input id="stream-toggle" type="checkbox" checked>
+              <span>流式输出</span>
+            </label>
+            <label class="checkbox-pill" title="勾选后本次发送将清除当前对话绑定的账号与上游会话元数据，并重放本地历史重新调度">
+              <input id="reset-session-toggle" type="checkbox">
+              <span>下次重置会话亲和 (reset_session)</span>
+            </label>
+          </div>
+          <span id="capability-note" class="capability-note"></span>
+        </div>
+
+        <form id="composer-form" class="composer-form">
+          <textarea id="composer-input" class="composer-textarea" rows="2" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）" aria-label="消息输入框"></textarea>
+          <div class="composer-submit-col">
+            <button id="send-btn" type="submit" class="btn btn-primary composer-action-btn">发送</button>
+            <button id="cancel-btn" type="button" class="btn btn-danger composer-action-btn is-hidden">停止生成</button>
+          </div>
+        </form>
+      </footer>
+    </section>
+
+    <!-- Admin Main Panel -->
+    <section id="admin-view" class="main-panel is-hidden" aria-label="管理后台">
+      <header class="topbar admin-topbar">
+        <div class="topbar-left">
+          <button id="open-sidebar-admin-btn" type="button" class="btn btn-ghost btn-icon mobile-only" aria-label="打开侧栏">☰</button>
+          <div>
+            <h2 id="admin-page-title" class="chat-title">运行仪表盘</h2>
+            <p class="muted-xs">多账号池调度、密钥管理、脱敏观测与系统配置</p>
+          </div>
+        </div>
+        <div class="topbar-btns">
+          <div id="admin-mobile-tabs" class="admin-tab-strip">
+            <button type="button" class="tab-pill is-active" data-admin-tab="dashboard">仪表盘</button>
+            <button type="button" class="tab-pill" data-admin-tab="accounts">账号</button>
+            <button type="button" class="tab-pill" data-admin-tab="keys">密钥</button>
+            <button type="button" class="tab-pill" data-admin-tab="logs">日志</button>
+            <button type="button" class="tab-pill" data-admin-tab="settings">设置</button>
+          </div>
+          <button id="admin-refresh-btn" type="button" class="btn btn-ghost btn-sm">刷新数据</button>
+        </div>
+      </header>
+
+      <div id="admin-alert" class="banner banner-error is-hidden" role="alert">
+        <div class="banner-body">
+          <p id="admin-alert-text" class="banner-desc"></p>
+        </div>
+        <button id="dismiss-admin-alert-btn" type="button" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+
+      <div class="admin-scroll">
+        <!-- Tab 1: Dashboard -->
+        <section id="tab-dashboard" class="admin-tab-panel">
+          <div class="kpi-grid" id="dashboard-pool-kpis"></div>
+          <div class="section-header">
+            <h3>24 小时请求统计</h3>
+            <span id="dashboard-keys-summary" class="pill pill-neutral"></span>
+          </div>
+          <div class="kpi-grid" id="dashboard-request-kpis"></div>
+          <div class="section-header">
+            <h3>账号池实时状态总览</h3>
+            <button id="dashboard-goto-accounts" type="button" class="btn btn-ghost btn-sm">管理账号</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>账号</th>
+                  <th>状态</th>
+                  <th>权重 / 并发</th>
+                  <th>成功 / 失败</th>
+                  <th>冷却剩余</th>
+                  <th>模型数</th>
+                  <th>最近错误（已脱敏）</th>
+                </tr>
+              </thead>
+              <tbody id="dashboard-accounts-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 2: Accounts -->
+        <section id="tab-accounts" class="admin-tab-panel is-hidden">
+          <div class="info-callout">
+            <div>
+              <strong>凭据安全边界</strong>
+              <p class="muted-xs">仅支持手动导入本人授权账号 Cookie（推荐从 Firefox 或独立隐私窗口获取）。本面板绝不自动抓取本地浏览器 Cookie，也不收集 Google 账号密码；所有 Cookie 使用 AES-256-GCM 加密存储并永不回显明文。</p>
+            </div>
+            <button id="add-account-btn" type="button" class="btn btn-primary">+ 添加账号</button>
+          </div>
+          <div id="accounts-list" class="cards-grid"></div>
+        </section>
+
+        <!-- Tab 3: API Keys -->
+        <section id="tab-keys" class="admin-tab-panel is-hidden">
+          <div id="one-time-key-banner" class="one-time-key-banner is-hidden" role="status">
+            <div class="one-time-key-head">
+              <strong>新 API 密钥已生成（仅显示这一次）</strong>
+              <span class="muted-xs">关闭此提示或刷新页面后将无法再次查看明文密钥，密钥不会写入浏览器 localStorage。</span>
+            </div>
+            <div class="one-time-key-box">
+              <code id="one-time-key-value" class="mono-code"></code>
+              <button id="copy-one-time-key-btn" type="button" class="btn btn-primary btn-sm">复制密钥</button>
+              <button id="dismiss-one-time-key-btn" type="button" class="btn btn-ghost btn-sm">我已保存，清除显示</button>
+            </div>
+          </div>
+
+          <form id="create-key-form" class="card form-inline-card">
+            <h3>签发 OpenAI 接口 API 密钥</h3>
+            <div class="form-grid-3">
+              <label class="field">
+                <span class="field-label">密钥名称</span>
+                <input id="new-key-name" type="text" maxlength="100" required placeholder="例如：CLI 客户端">
+              </label>
+              <div class="field">
+                <span class="field-label">权限作用域</span>
+                <div class="checkbox-row">
+                  <label class="checkbox-inline"><input id="scope-chat" type="checkbox" checked> <span>chat（对话）</span></label>
+                  <label class="checkbox-inline"><input id="scope-models" type="checkbox" checked> <span>models（模型列表）</span></label>
+                </div>
+              </div>
+              <div class="field field-align-end">
+                <button id="create-key-submit" type="submit" class="btn btn-primary">创建密钥</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>前缀</th>
+                  <th>作用域</th>
+                  <th>状态</th>
+                  <th>最近使用</th>
+                  <th>创建时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="keys-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="card usage-card">
+            <h4>OpenAI 兼容接口接入说明</h4>
+            <p class="muted-xs">以下接口通过 <code>Authorization: Bearer &lt;API_KEY&gt;</code> 鉴权，与管理后台登录态相互隔离：</p>
+            <ul class="plain-list muted-xs">
+              <li>模型列表：<code>GET /v1/models</code></li>
+              <li>对话补全（支持流式与非流式）：<code>POST /v1/chat/completions</code></li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- Tab 4: Logs -->
+        <section id="tab-logs" class="admin-tab-panel is-hidden">
+          <div class="section-header">
+            <p class="muted-xs">仅展示脱敏请求元数据与错误摘要，绝不记录 Cookie、密钥或完整对话内容。</p>
+            <div class="pagination-controls">
+              <label class="inline-select-wrap">
+                <span class="select-label">每页</span>
+                <select id="logs-limit-select" class="select-input select-sm">
+                  <option value="25">25</option>
+                  <option value="50" selected>50</option>
+                  <option value="100">100</option>
+                </select>
+              </label>
+              <button id="logs-prev-btn" type="button" class="btn btn-ghost btn-sm">上一页</button>
+              <span id="logs-page-label" class="muted-xs">第 1 页</span>
+              <button id="logs-next-btn" type="button" class="btn btn-ghost btn-sm">下一页</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>入口</th>
+                  <th>结果 / 状态</th>
+                  <th>模型</th>
+                  <th>账号</th>
+                  <th>输入 / 输出字符</th>
+                  <th>延迟</th>
+                  <th>错误码 / 脱敏摘要</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 5: Settings & Capabilities -->
+        <section id="tab-settings" class="admin-tab-panel is-hidden">
+          <div class="settings-grid">
+            <form id="runtime-settings-form" class="card">
+              <h3>调度与冷却运行时配置</h3>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">默认模型（可选）</span>
+                  <input id="setting-default-model" type="text" maxlength="120" placeholder="例如：gemini-2.5-pro">
+                </label>
+                <label class="field">
+                  <span class="field-label">单账号请求超时（秒，1–300）</span>
+                  <input id="setting-account-timeout" type="number" step="0.5" min="1" max="300" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">基础冷却（秒，1–3600）</span>
+                  <input id="setting-cooldown-base" type="number" step="1" min="1" max="3600" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">最大冷却（秒，1–86400）</span>
+                  <input id="setting-cooldown-max" type="number" step="1" min="1" max="86400" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">认证失效冷却（秒，10–86400）</span>
+                  <input id="setting-cooldown-auth" type="number" step="1" min="10" max="86400" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">配额耗尽冷却（秒，10–86400）</span>
+                  <input id="setting-cooldown-quota" type="number" step="1" min="10" max="86400" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">连续失败降级阈值（1–20）</span>
+                  <input id="setting-degrade-after" type="number" step="1" min="1" max="20" required>
+                </label>
+                <label class="field">
+                  <span class="field-label">首块前最大故障转移次数（1–10）</span>
+                  <input id="setting-max-failover" type="number" step="1" min="1" max="10" required>
+                </label>
+              </div>
+              <label class="checkbox-inline top-gap">
+                <input id="setting-strict-affinity" type="checkbox">
+                <span>启用严格会话亲和（已绑定账号不可用时拒绝跨账号泄露会话上下文）</span>
+              </label>
+              <div class="form-actions">
+                <button id="save-settings-btn" type="submit" class="btn btn-primary">保存配置</button>
+              </div>
+            </form>
+
+            <form id="change-password-form" class="card">
+              <h3>修改管理员密码</h3>
+              <p class="muted-xs">修改密码后将自动吊销除当前会话外的其他全部登录会话。</p>
+              <label class="field">
+                <span class="field-label">当前密码</span>
+                <input id="cp-current" type="password" autocomplete="current-password" required>
+              </label>
+              <label class="field">
+                <span class="field-label">新密码（至少 8 位）</span>
+                <input id="cp-new" type="password" autocomplete="new-password" minlength="8" maxlength="256" required>
+              </label>
+              <label class="field">
+                <span class="field-label">确认新密码</span>
+                <input id="cp-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="256" required>
+              </label>
+              <div class="form-actions">
+                <button id="change-password-btn" type="submit" class="btn btn-primary">更新密码</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card top-gap">
+            <h3>服务信息与能力边界（读取自 <code>/api/info</code>）</h3>
+            <div id="service-info-grid" class="info-kv-grid"></div>
+            <p class="muted-xs top-gap">
+              AGPL-3.0 对应源码：<a id="settings-source-link" href="/source" download="gemini-hub-source.tar.gz">下载完整白名单源码归档</a>
+            </p>
+          </div>
+        </section>
+      </div>
+    </section>
+  </div>
+
+  <!-- Account Create / Edit Modal -->
+  <div id="account-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h3 id="account-modal-title">添加账号</h3>
+        <button id="close-account-modal-btn" type="button" class="btn btn-ghost btn-icon" aria-label="关闭">✕</button>
+      </header>
+      <form id="account-form" class="modal-body" novalidate>
+        <div id="account-form-error" class="alert alert-error is-hidden" role="alert"></div>
+        <div class="form-grid-2">
+          <label class="field">
+            <span class="field-label">账号 ID（可选，仅字母数字 _ . -）</span>
+            <input id="acc-id" type="text" maxlength="64" pattern="^[A-Za-z0-9_.-]+$" placeholder="留空自动生成 acc_...">
+          </label>
+          <label class="field">
+            <span class="field-label">显示名称（必填）</span>
+            <input id="acc-label" type="text" maxlength="120" required placeholder="例如：主账号 A">
+          </label>
+        </div>
+
+        <div class="cookie-mode-switch">
+          <label class="radio-pill">
+            <input type="radio" name="cookie-mode" value="pair" checked>
+            <span>分别输入 1PSID / 1PSIDTS</span>
+          </label>
+          <label class="radio-pill">
+            <input type="radio" name="cookie-mode" value="header">
+            <span>粘贴完整 Cookie Header</span>
+          </label>
+        </div>
+        <p id="acc-cookie-edit-hint" class="muted-xs is-hidden">编辑模式下若无需更换凭据，请将以下 Cookie 输入框全部留空。</p>
+
+        <div id="cookie-pair-fields" class="form-grid-2">
+          <label class="field">
+            <span class="field-label">__Secure-1PSID</span>
+            <input id="acc-psid" type="password" autocomplete="off" placeholder="粘贴 __Secure-1PSID 值">
+          </label>
+          <label class="field">
+            <span class="field-label">__Secure-1PSIDTS（可选）</span>
+            <input id="acc-psidts" type="password" autocomplete="off" placeholder="粘贴 __Secure-1PSIDTS 值">
+          </label>
+        </div>
+
+        <div id="cookie-header-field" class="is-hidden">
+          <label class="field">
+            <span class="field-label">完整 Cookie Header（需含 __Secure-1PSID=...）</span>
+            <textarea id="acc-cookies-raw" rows="3" placeholder="__Secure-1PSID=...; __Secure-1PSIDTS=..."></textarea>
+          </label>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span class="field-label">代理地址（可选）</span>
+            <input id="acc-proxy" type="text" maxlength="512" placeholder="http://127.0.0.1:7890">
+            <label id="acc-clear-proxy-wrap" class="checkbox-inline is-hidden">
+              <input id="acc-clear-proxy" type="checkbox">
+              <span>清除当前已保存的代理</span>
+            </label>
+          </label>
+          <label class="field">
+            <span class="field-label">浏览器指纹 Impersonate（可选）</span>
+            <input id="acc-impersonate" type="text" maxlength="64" placeholder="留空使用默认">
+          </label>
+          <label class="field">
+            <span class="field-label">调度权重（1–100）</span>
+            <input id="acc-weight" type="number" min="1" max="100" value="1" required>
+          </label>
+          <label class="field">
+            <span class="field-label">单账号最大并发（1–20）</span>
+            <input id="acc-concurrency" type="number" min="1" max="20" value="1" required>
+          </label>
+        </div>
+
+        <label class="checkbox-inline">
+          <input id="acc-enabled" type="checkbox" checked>
+          <span>立即启用此账号参与调度</span>
+        </label>
+
+        <footer class="modal-footer">
+          <button id="cancel-account-modal-btn" type="button" class="btn btn-ghost">取消</button>
+          <button id="save-account-btn" type="submit" class="btn btn-primary">保存账号</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <!-- Generic Prompt / Confirm Dialog -->
+  <div id="dialog-modal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <div class="modal-card modal-card-sm">
+      <header class="modal-header">
+        <h3 id="dialog-title">确认操作</h3>
+        <button id="dialog-close-btn" type="button" class="btn btn-ghost btn-icon" aria-label="关闭">✕</button>
+      </header>
+      <form id="dialog-form" class="modal-body">
+        <p id="dialog-message" class="muted"></p>
+        <label id="dialog-input-wrap" class="field is-hidden">
+          <span id="dialog-input-label" class="field-label"></span>
+          <input id="dialog-input" type="text" maxlength="120">
+        </label>
+        <footer class="modal-footer">
+          <button id="dialog-cancel-btn" type="button" class="btn btn-ghost">取消</button>
+          <button id="dialog-confirm-btn" type="submit" class="btn btn-primary">确定</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/assets/vendor/marked.umd.js"></script>
+  <script src="/assets/vendor/purify.min.js"></script>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

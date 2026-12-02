@@ -1,0 +1,302 @@
+name: Build deployable Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT_SLUG: gemini-hub
+  TARGET_PLATFORM: linux/amd64
+
+jobs:
+  test:
+    name: Functional tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: "3.13"
+
+      - name: Sync locked dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Run functional test suite
+        run: uv run pytest -q tests scripts/tests
+
+      - name: Run browser controller regressions
+        run: node --test tests/web/test_frontend_js.mjs
+
+  image:
+    name: Build linux/amd64 image and export artifact
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify frontend directory exists
+        run: |
+          set -euo pipefail
+          if [[ ! -d web ]]; then
+            echo "ERROR: web/ directory is missing. Complete frontend delivery before building the image." >&2
+            exit 1
+          fi
+
+      - name: Set project image reference
+        env:
+          IMAGE_REPOSITORY_OVERRIDE: ${{ vars.IMAGE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          test "$TARGET_PLATFORM" = linux/amd64
+          REPO="${IMAGE_REPOSITORY_OVERRIDE:-}"
+          if [[ -z "$REPO" ]]; then
+            REPO="ghcr.io/${GITHUB_REPOSITORY,,}"
+          fi
+          printf 'IMAGE_REF=%s:%s-%s\n' "$REPO" "$GITHUB_SHA" "$PROJECT_SLUG" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Build linux/amd64 image
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --platform "$TARGET_PLATFORM" \
+            --tag "$IMAGE_REF" \
+            --load \
+            .
+          docker image inspect "$IMAGE_REF" --format '{{.Os}}/{{.Architecture}}' | grep -Fx "$TARGET_PLATFORM"
+
+      - name: Run container health and security smoke test
+        run: |
+          set -euo pipefail
+          SMOKE_CONTAINER="gemini-hub-ci-smoke-${GITHUB_RUN_ID}"
+          SMOKE_ROOT="$RUNNER_TEMP/smoke"
+          SMOKE_DATA="$SMOKE_ROOT/data"
+          SMOKE_SECRETS="$SMOKE_ROOT/secrets"
+
+          cleanup() {
+            docker rm -f "$SMOKE_CONTAINER" >/dev/null 2>&1 || true
+            sudo rm -rf "$SMOKE_ROOT" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # 1. Verify production guard fails fast when master key is missing
+          if docker run --rm \
+            -e HUB_ENV=production \
+            -e HUB_REQUIRE_MASTER_KEY=true \
+            "$IMAGE_REF" python -c "from hub.config import HubSettings; from hub.crypto import MasterKeyManager; MasterKeyManager.from_settings(HubSettings())" >/dev/null 2>&1; then
+            echo "ERROR: Production startup unexpectedly succeeded without a master key." >&2
+            exit 1
+          fi
+
+          # 2. Prepare persistent data & separate read-only master key
+          mkdir -p "$SMOKE_DATA" "$SMOKE_SECRETS"
+          python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('ascii'))" > "$SMOKE_SECRETS/master.key"
+          chmod 700 "$SMOKE_DATA" "$SMOKE_SECRETS"
+          chmod 600 "$SMOKE_SECRETS/master.key"
+          sudo chown -R 10001:10001 "$SMOKE_DATA" "$SMOKE_SECRETS"
+
+          SMOKE_PORT="$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1]); s.close()")"
+
+          docker run -d \
+            --name "$SMOKE_CONTAINER" \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --health-interval=2s \
+            --health-timeout=4s \
+            --health-start-period=2s \
+            --health-retries=10 \
+            -p "127.0.0.1:${SMOKE_PORT}:18620" \
+            -v "$SMOKE_DATA:/app/data" \
+            -v "$SMOKE_SECRETS:/app/secrets:ro" \
+            -e HUB_ENV=production \
+            -e HUB_REQUIRE_MASTER_KEY=true \
+            -e HUB_COOKIE_SECURE=true \
+            "$IMAGE_REF"
+
+          test "$(docker exec "$SMOKE_CONTAINER" id -u)" = "10001"
+
+          python3 - "$SMOKE_PORT" <<'PY'
+          import json
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          port = sys.argv[1]
+          base = f"http://127.0.0.1:{port}"
+
+          def fetch(path: str):
+              req = urllib.request.Request(base + path, method="GET")
+              try:
+                  with urllib.request.urlopen(req, timeout=4) as resp:
+                      return resp.status, json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as err:
+                  body = err.read().decode("utf-8")
+                  return err.code, json.loads(body) if body else {}
+
+          deadline = time.monotonic() + 30.0
+          while time.monotonic() < deadline:
+              try:
+                  code, health = fetch("/health")
+                  if code == 200:
+                      break
+              except Exception:
+                  pass
+              time.sleep(0.5)
+          else:
+              raise SystemExit("Timed out waiting for /health 200")
+
+          assert code == 200 and health.get("status") == "ok", health
+          assert health.get("db") == "ok", health
+          assert health.get("ready") is False, health
+
+          ready_code, ready_body = fetch("/ready")
+          assert ready_code == 503 and ready_body.get("ready") is False, (ready_code, ready_body)
+
+          info_code, info_body = fetch("/api/info")
+          assert info_code == 200 and info_body.get("name") == "Gemini Hub", (info_code, info_body)
+
+          auth_code, auth_body = fetch("/api/auth/status")
+          assert auth_code == 200 and auth_body.get("initialized") is False, (auth_code, auth_body)
+
+          v1_code, _ = fetch("/v1/models")
+          assert v1_code == 401, v1_code
+
+          with urllib.request.urlopen(base + "/", timeout=4) as home_resp:
+              assert home_resp.status == 200
+              home_html = home_resp.read().decode("utf-8")
+              assert 'href="/source"' in home_html, "Missing /source link in web/index.html"
+
+          with urllib.request.urlopen(base + "/source", timeout=10) as src_resp:
+              assert src_resp.status == 200
+              assert "gemini-hub-source.tar.gz" in src_resp.headers.get("Content-Disposition", "")
+              src_bytes = src_resp.read()
+              assert len(src_bytes) > 0
+
+          import io, tarfile
+          with tarfile.open(fileobj=io.BytesIO(src_bytes), mode="r:gz") as tf:
+              names = {m.name for m in tf.getmembers()}
+              for req in (
+                  "app/main.py",
+                  "hub/main.py",
+                  "hub/frontend.py",
+                  "web/index.html",
+                  "pyproject.toml",
+                  "uv.lock",
+                  "Dockerfile",
+                  "compose.yaml",
+                  "LICENSE",
+                  "THIRD_PARTY_NOTICES.md",
+                  "scripts/package-source.py",
+              ):
+                  assert req in names, f"Missing {req} in /source archive"
+              for forbidden in (".env", "secrets/master.key", "data/hub.db"):
+                  assert forbidden not in names, f"Forbidden entry {forbidden} in /source archive"
+              assert not any(
+                  n.startswith(("work/", "outputs/", "tests/", "secrets/", "data/"))
+                  or "/__pycache__/" in n
+                  or n.endswith((".pyc", ".key", ".db"))
+                  for n in names
+              ), "Unexpected runtime/cache/credential file in /source archive"
+
+          print("Initial empty-pool HTTP & /source smoke checks passed.")
+          PY
+
+          # 3. Wait for Docker HEALTHCHECK healthy and verify restart persistence
+          for _ in $(seq 1 20); do
+            STATUS="$(docker inspect "$SMOKE_CONTAINER" --format '{{.State.Health.Status}}')"
+            if [[ "$STATUS" = "healthy" ]]; then
+              break
+            fi
+            sleep 1
+          done
+          test "$(docker inspect "$SMOKE_CONTAINER" --format '{{.State.Health.Status}}')" = "healthy"
+          test -f "$SMOKE_DATA/hub.db"
+
+          docker restart "$SMOKE_CONTAINER" >/dev/null
+          for _ in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:${SMOKE_PORT}/health" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:${SMOKE_PORT}/health" >/dev/null
+
+      - name: Generate and verify corresponding source tarball
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/source-delivery"
+          python3 scripts/package-source.py --root . --output "$RUNNER_TEMP/source-delivery/gemini-hub-source.tar.gz"
+          cd "$RUNNER_TEMP/source-delivery"
+          sha256sum gemini-hub-source.tar.gz > SHA256SUMS
+          python3 - <<'PY'
+          import tarfile
+          with tarfile.open("gemini-hub-source.tar.gz", "r:gz") as tf:
+              names = {m.name for m in tf.getmembers()}
+          assert "hub/frontend.py" in names and "LICENSE" in names
+          assert not any(
+              n == ".env" or n.startswith(("secrets/", "data/", "work/", "outputs/", "tests/"))
+              for n in names
+          )
+          PY
+
+      - name: Export image and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-delivery"
+          cd "$RUNNER_TEMP/docker-delivery"
+          docker image inspect "$IMAGE_REF" --format '{{.Os}}/{{.Architecture}}' | grep -Fx "$TARGET_PLATFORM"
+          docker save "$IMAGE_REF" | gzip -1 > "$PROJECT_SLUG-linux-amd64.tar.gz"
+          printf '%s\n' "$IMAGE_REF" > image-ref.txt
+          docker image inspect "$IMAGE_REF" --format '{{.Id}}' > image-id.txt
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+          sha256sum "$PROJECT_SLUG-linux-amd64.tar.gz" image-ref.txt image-id.txt source-commit.txt > SHA256SUMS
+
+      - name: Upload image delivery artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PROJECT_SLUG }}-linux-amd64
+          path: ${{ runner.temp }}/docker-delivery/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload corresponding source artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PROJECT_SLUG }}-source
+          path: ${{ runner.temp }}/source-delivery/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
