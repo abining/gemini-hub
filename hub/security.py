@@ -14,6 +14,8 @@ from .config import HubSettings
 
 SESSION_COOKIE_NAME = "ghub_session"
 CSRF_HEADER_NAME = "x-csrf-token"
+PAIRING_TOKEN_PREFIX = "ghub_pair_"
+PAIRING_TOKEN_TTL_SECONDS = 300
 
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
@@ -68,6 +70,12 @@ def generate_api_key() -> tuple[str, str, str]:
     raw = f"ghub_{secrets.token_urlsafe(32)}"
     prefix = f"{raw[:12]}...{raw[-4:]}"
     return raw, prefix, hash_token(raw)
+
+
+def generate_pairing_token() -> tuple[str, str]:
+    """Generate a short-lived one-use extension pairing token: (raw_token, token_hash)."""
+    raw = f"{PAIRING_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+    return raw, hash_token(raw)
 
 
 def generate_session_tokens() -> tuple[str, str, str]:

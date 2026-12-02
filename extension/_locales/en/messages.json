@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Gemini Hub Cookie Import",
+    "description": "Extension name"
+  },
+  "extDesc": {
+    "message": "Explicitly import the active Gemini tab session cookies into Gemini Hub using a short-lived one-use pairing token.",
+    "description": "Extension description"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Gemini Hub Cookie 导入",
+    "description": "Extension name"
+  },
+  "extDesc": {
+    "message": "仅在显式点击时读取当前 Gemini 标签页会话 Cookie，通过一次性配对令牌安全导入到 Gemini Hub。",
+    "description": "Extension description"
+  }
+}

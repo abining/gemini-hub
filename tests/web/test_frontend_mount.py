@@ -92,6 +92,9 @@ def test_unauthenticated_shell_accessible_while_api_remains_protected(web_client
         "/api/chats",
         "/api/chats/models",
         "/api/admin/accounts",
+        "/api/admin/extension/download",
+        "/api/admin/extension/files",
+        "/api/admin/extension/pairing-tokens",
         "/api/admin/keys",
         "/api/admin/dashboard",
         "/api/admin/logs",
@@ -99,6 +102,9 @@ def test_unauthenticated_shell_accessible_while_api_remains_protected(web_client
     ):
         r = client.get(protected)
         assert r.status_code == 401, f"Expected 401 on {protected}, got {r.status_code}"
+
+    assert client.post("/api/extension/import", json={}).status_code == 401
+    assert 'href="/api/admin/extension/download"' in res.text
 
 
 def test_asset_allowlist_traversal_and_api_404_not_swallowed(web_client):

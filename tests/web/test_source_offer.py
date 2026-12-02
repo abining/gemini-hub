@@ -169,6 +169,9 @@ def test_get_source_serves_fixed_archive_and_ui_links_present(tmp_path: Path):
         with tarfile.open(fileobj=io.BytesIO(res.content), mode="r:gz") as tf:
             names = {m.name for m in tf.getmembers()}
         assert "hub/frontend.py" in names
+        assert "extension/manifest.json" in names
+        assert "extension/popup.js" in names
+        assert "scripts/package-extension.py" in names
         assert "LICENSE" in names
         assert ".env" not in names
 

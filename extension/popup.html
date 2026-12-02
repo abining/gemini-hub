@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Gemini Hub Cookie 导入</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    width: 396px;
+    margin: 0;
+    padding: 16px 18px 18px;
+    background: #0d1117;
+    color: #e6edf3;
+    font: 13px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .is-hidden { display: none; }
+  h1 {
+    font-size: 15px;
+    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #4f8cff;
+    flex-shrink: 0;
+  }
+  .ver {
+    font-size: 11px;
+    color: #8b949e;
+  }
+  .langsel {
+    margin-left: auto;
+    width: auto;
+    padding: 3px 6px;
+    border-radius: 6px;
+    border: 1px solid #30363d;
+    background: #161b22;
+    color: #e6edf3;
+    font-size: 11.5px;
+    font-weight: 400;
+    cursor: pointer;
+  }
+  .sub {
+    color: #8b949e;
+    font-size: 11.5px;
+    margin: 0 0 12px;
+  }
+  label {
+    display: block;
+    font-size: 11.5px;
+    color: #8b949e;
+    margin: 10px 0 4px;
+  }
+  input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid #30363d;
+    background: #161b22;
+    color: #e6edf3;
+    font-size: 12.5px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  input:focus {
+    outline: none;
+    border-color: #4f8cff;
+  }
+  button {
+    width: 100%;
+    margin-top: 14px;
+    padding: 11px;
+    border: 0;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #4f8cff, #3d7bf0);
+    color: #ffffff;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .55; cursor: default; filter: none; }
+  .steps {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-top: 13px;
+    font-size: 11.5px;
+    color: #8b949e;
+    line-height: 1.7;
+  }
+  .steps b { color: #e6edf3; }
+  .ext-link { color: #4f8cff; }
+  .log {
+    margin-top: 12px;
+    padding: 9px 11px;
+    border-radius: 7px;
+    border: 1px solid #30363d;
+    background: #161b22;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .log.ok { color: #3fb950; border-color: #238636; }
+  .log.bad { color: #f85149; border-color: #da3633; }
+  .log.warn { color: #d29922; border-color: #9e6a03; }
+  .foot {
+    margin-top: 13px;
+    padding-top: 10px;
+    border-top: 1px solid #21262d;
+    font-size: 11px;
+    color: #8b949e;
+    line-height: 1.65;
+  }
+  code {
+    background: #161b22;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+  <h1>
+    <span class="dot"></span>
+    <span data-i18n-text>Gemini Hub Cookie 导入</span>
+    <span id="extensionVersion" class="ver">v1.0.0</span>
+    <select id="langSel" class="langsel" aria-label="Language / 语言">
+      <option value="zh">中文</option>
+      <option value="en">English</option>
+    </select>
+  </h1>
+  <p class="sub" data-i18n-text>仅在您显式点击时，把当前 Gemini 标签页会话导入您的 Gemini Hub 服务。</p>
+
+  <label for="base" data-i18n-text>服务地址（仅限 HTTPS 或本机回环 HTTP）</label>
+  <input id="base" type="url" placeholder="https://gemini.example.com" spellcheck="false" autocomplete="off">
+
+  <label for="token" data-i18n-text>一次性配对令牌（5 分钟有效，不持久化）</label>
+  <input id="token" type="password" placeholder="ghub_pair_..." spellcheck="false" autocomplete="off">
+
+  <label for="label" data-i18n-text>账号标签（可选，仅新建账号生效）</label>
+  <input id="label" type="text" maxlength="120" placeholder="例如：主账号 A" spellcheck="false" autocomplete="off">
+
+  <button id="go" type="button" data-i18n-text>读取当前 Gemini 标签页并导入</button>
+
+  <div id="stepsZh" class="steps">
+    <b>使用前请确认：</b><br>
+    1. 您已在当前窗口登录 <a class="ext-link" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">gemini.google.com</a>，且<b>当前活动标签页停留在 Gemini 页面</b>。<br>
+    2. 已在 Gemini Hub 管理后台「账号池管理」生成 5 分钟一次性配对令牌。<br>
+    3. <b>导入成功仅表示 Cookie 已加密保存，尚未验证有效</b>；新导入账号默认处于<b>已禁用</b>状态，请前往管理后台点击「探测」并手动「启用」。
+  </div>
+
+  <div id="stepsEn" class="steps is-hidden">
+    <b>Before importing:</b><br>
+    1. Sign in to <a class="ext-link" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">gemini.google.com</a> in this browser window and keep <b>the active tab on Gemini</b>.<br>
+    2. Create a 5-minute, one-use pairing token in Gemini Hub Admin &rarr; Account Pool.<br>
+    3. <b>Import success only means cookies were saved</b>, not verified. New accounts start <b>disabled</b>; probe and manually enable them in the admin UI.
+  </div>
+
+  <div id="log" class="log is-hidden" role="status" aria-live="polite"></div>
+
+  <div id="footZh" class="foot">
+    安全边界：无后台常驻脚本，仅在点击后向目标地址申请单源权限，读取当前标签页所属 Cookie 存储区的
+    <code>__Secure-1PSID</code> 与可选 <code>__Secure-1PSIDTS</code>；上传时禁用浏览器凭据与重定向，且不持久化 Cookie 或配对令牌。
+  </div>
+
+  <div id="footEn" class="foot is-hidden">
+    Security boundary: no background extraction. On explicit click only, requests permission for the selected origin, reads only
+    <code>__Secure-1PSID</code> and optional <code>__Secure-1PSIDTS</code> from the active tab's cookie store, omits browser credentials, rejects redirects, and never persists cookies or pairing tokens.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

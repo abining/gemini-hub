@@ -6,6 +6,7 @@ import { createApiClient, ApiError, extractErrorMessage, parseRetryAfter } from 
 import { createSseParser, consumeSseStream } from "../../web/assets/sse.js";
 import { isSafeHref, escapeHtml, createMarkdownRenderer } from "../../web/assets/markdown.js";
 import { createChatController } from "../../web/assets/chat.js";
+import { createAdminController } from "../../web/assets/admin.js";
 import { bootstrapApp } from "../../web/assets/app.js";
 
 const require = createRequire(import.meta.url);
@@ -883,4 +884,131 @@ test("UI03: logout network failure hides workspace without claiming safe logout 
   assert.equal(expiredResult, true);
   assert.equal(app.api.getCsrfToken(), null);
   assert.equal(doc.getElementById("retry-logout-btn").classList.contains("is-hidden"), true);
+});
+
+test("Admin controller generates pairing tokens, supports refresh target selection, and clears token banner on reset", async () => {
+  const baseDoc = createControllerMockDocument();
+  baseDoc.querySelectorAll = () => [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = baseDoc;
+  globalThis.window = { location: { origin: "https://hub.example.com" } };
+
+  const posted = [];
+  const deleted = [];
+  let activeTokens = [
+    {
+      id: "pair_init_1",
+      account_id: null,
+      mode: "create_disabled",
+      label: "初始令牌",
+      created_at: 1700000000,
+      expires_at: 1700000300,
+    },
+  ];
+
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    if (url === "/api/admin/accounts" && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          accounts: [
+            {
+              id: "acc_existing",
+              label: "主账号",
+              cookie_preview: "__Secure-1PSID=abcd...efgh; 1PSIDTS=present",
+              cookie_fingerprint: "1234567890abcdef",
+              proxy_masked: null,
+              impersonate: null,
+              enabled: true,
+              weight: 2,
+              max_concurrency: 1,
+              inflight: 0,
+              draining: false,
+              status: "healthy",
+              consecutive_failures: 0,
+              success_count: 1,
+              failure_count: 0,
+              cooldown_remaining_s: 0,
+              available_models: ["gemini-2.5-pro"],
+              last_error: null,
+              last_probed_at: 1700000000,
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (url === "/api/admin/extension/pairing-tokens" && method === "GET") {
+      return new Response(JSON.stringify({ tokens: activeTokens }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url === "/api/admin/extension/pairing-tokens" && method === "POST") {
+      const body = JSON.parse(init.body);
+      posted.push({ headers: new Headers(init.headers), body });
+      const tok = {
+        id: "pair_created_2",
+        account_id: body.account_id || null,
+        mode: body.account_id ? "refresh_existing" : "create_disabled",
+        label: body.label || "",
+        created_at: 1700000100,
+        expires_at: 1700000400,
+      };
+      activeTokens = [tok];
+      return new Response(
+        JSON.stringify({
+          pairing_token: "ghub_pair_synthetic_banner_token",
+          ttl_seconds: 300,
+          token: tok,
+        }),
+        { status: 201, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (url.startsWith("/api/admin/extension/pairing-tokens/") && method === "DELETE") {
+      deleted.push(url);
+      activeTokens = [];
+      return new Response(JSON.stringify({ revoked: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  try {
+    const api = createApiClient({ fetchImpl: mockFetch });
+    api.setCsrfToken("csrf-admin-pair");
+    const ctrl = createAdminController({
+      api,
+      toast: () => {},
+      confirmDialog: async () => true,
+    });
+
+    await ctrl.switchTab("accounts");
+    assert.equal(baseDoc.getElementById("pairing-account-select").children.length, 2);
+    assert.equal(baseDoc.getElementById("pairing-tokens-wrap").classList.contains("is-hidden"), false);
+
+    // Selecting an existing account disables new-account label input
+    baseDoc.getElementById("pairing-account-select").value = "acc_existing";
+    await baseDoc.getElementById("pairing-account-select").trigger("change");
+    assert.equal(baseDoc.getElementById("pairing-label-input").disabled, true);
+
+    await baseDoc.getElementById("pairing-token-form").trigger("submit");
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].headers.get("X-CSRF-Token"), "csrf-admin-pair");
+    assert.equal(posted[0].body.account_id, "acc_existing");
+    assert.equal(baseDoc.getElementById("one-time-pairing-token").textContent, "ghub_pair_synthetic_banner_token");
+    assert.equal(baseDoc.getElementById("pairing-service-url").textContent, "https://hub.example.com");
+    assert.equal(baseDoc.getElementById("one-time-pairing-banner").classList.contains("is-hidden"), false);
+
+    // Reset clears one-time pairing token from DOM
+    ctrl.reset();
+    assert.equal(baseDoc.getElementById("one-time-pairing-token").textContent, "");
+    assert.equal(baseDoc.getElementById("one-time-pairing-banner").classList.contains("is-hidden"), true);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

@@ -81,6 +81,20 @@ export function createAdminController({
     // Accounts
     addAccountBtn: document.getElementById("add-account-btn"),
     accountsList: document.getElementById("accounts-list"),
+    // Extension Pairing
+    pairingTokenForm: document.getElementById("pairing-token-form"),
+    pairingAccountSelect: document.getElementById("pairing-account-select"),
+    pairingLabelInput: document.getElementById("pairing-label-input"),
+    createPairingTokenBtn: document.getElementById("create-pairing-token-btn"),
+    oneTimePairingBanner: document.getElementById("one-time-pairing-banner"),
+    oneTimePairingMeta: document.getElementById("one-time-pairing-meta"),
+    pairingServiceUrl: document.getElementById("pairing-service-url"),
+    copyPairingUrlBtn: document.getElementById("copy-pairing-url-btn"),
+    oneTimePairingToken: document.getElementById("one-time-pairing-token"),
+    copyPairingTokenBtn: document.getElementById("copy-pairing-token-btn"),
+    dismissPairingTokenBtn: document.getElementById("dismiss-pairing-token-btn"),
+    pairingTokensWrap: document.getElementById("pairing-tokens-wrap"),
+    pairingTokensTbody: document.getElementById("pairing-tokens-tbody"),
     // Account Modal
     accountModal: document.getElementById("account-modal"),
     accountModalTitle: document.getElementById("account-modal-title"),
@@ -161,6 +175,95 @@ export function createAdminController({
   function clearOneTimeKey() {
     els.oneTimeKeyValue.textContent = "";
     els.oneTimeKeyBanner.classList.add("is-hidden");
+  }
+
+  function clearOneTimePairingToken() {
+    els.oneTimePairingToken.textContent = "";
+    els.pairingServiceUrl.textContent = "";
+    els.oneTimePairingMeta.textContent = "";
+    els.oneTimePairingBanner.classList.add("is-hidden");
+  }
+
+  function syncPairingModeUI() {
+    const boundId = els.pairingAccountSelect.value.trim();
+    els.pairingLabelInput.disabled = Boolean(boundId);
+    if (boundId) {
+      els.pairingLabelInput.value = "";
+      els.pairingLabelInput.placeholder = "刷新模式将保留账号原有名称与配置";
+    } else {
+      els.pairingLabelInput.placeholder = "例如：主账号 A";
+    }
+  }
+
+  function renderPairingAccountOptions(accounts) {
+    const prevValue = els.pairingAccountSelect.value || "";
+    els.pairingAccountSelect.textContent = "";
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "新建账号（默认禁用，需探测后手动启用）";
+    els.pairingAccountSelect.appendChild(defOpt);
+
+    for (const acc of accounts || []) {
+      const opt = document.createElement("option");
+      opt.value = acc.id;
+      opt.textContent = `刷新已有账号：${acc.label} (${acc.id})`;
+      els.pairingAccountSelect.appendChild(opt);
+    }
+
+    if (prevValue && (accounts || []).some((a) => a.id === prevValue)) {
+      els.pairingAccountSelect.value = prevValue;
+    } else {
+      els.pairingAccountSelect.value = "";
+    }
+    syncPairingModeUI();
+  }
+
+  function renderPairingTokens(tokens) {
+    els.pairingTokensTbody.textContent = "";
+    if (!tokens || tokens.length === 0) {
+      els.pairingTokensWrap.classList.add("is-hidden");
+      return;
+    }
+    els.pairingTokensWrap.classList.remove("is-hidden");
+    for (const tok of tokens) {
+      const tr = document.createElement("tr");
+
+      const tdId = document.createElement("td");
+      const codeEl = document.createElement("code");
+      codeEl.className = "mono-code";
+      codeEl.textContent = tok.id;
+      tdId.appendChild(codeEl);
+
+      const tdMode = document.createElement("td");
+      tdMode.textContent = tok.account_id
+        ? `刷新账号 (${tok.account_id})`
+        : "新建禁用账号";
+
+      const tdLabel = document.createElement("td");
+      tdLabel.textContent = tok.label || "-";
+
+      const tdExp = document.createElement("td");
+      tdExp.textContent = formatTimestamp(tok.expires_at);
+
+      const tdOps = document.createElement("td");
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn btn-danger-ghost btn-xs";
+      revBtn.textContent = "作废";
+      revBtn.addEventListener("click", async () => {
+        try {
+          await api.del(`/api/admin/extension/pairing-tokens/${encodeURIComponent(tok.id)}`);
+          toast("配对令牌已作废", "ok");
+          await loadAccounts();
+        } catch (err) {
+          toast(err.message || "作废配对令牌失败", "error");
+        }
+      });
+      tdOps.appendChild(revBtn);
+
+      tr.append(tdId, tdMode, tdLabel, tdExp, tdOps);
+      els.pairingTokensTbody.appendChild(tr);
+    }
   }
 
   function setServiceInfo(info) {
@@ -434,6 +537,17 @@ export function createAdminController({
       editBtn.textContent = "编辑";
       editBtn.addEventListener("click", () => openAccountModal(acc));
 
+      const refreshExtBtn = document.createElement("button");
+      refreshExtBtn.type = "button";
+      refreshExtBtn.className = "btn btn-ghost btn-sm";
+      refreshExtBtn.textContent = "配对刷新";
+      refreshExtBtn.addEventListener("click", () => {
+        els.pairingAccountSelect.value = acc.id;
+        syncPairingModeUI();
+        els.createPairingTokenBtn.focus();
+        toast(`已选择账号「${acc.label}」，请点击「生成一次性配对令牌」`, "info");
+      });
+
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-danger-ghost btn-sm";
@@ -455,7 +569,7 @@ export function createAdminController({
         }
       });
 
-      actions.append(probeBtn, toggleBtn, clearCdBtn, editBtn, delBtn);
+      actions.append(probeBtn, toggleBtn, clearCdBtn, editBtn, refreshExtBtn, delBtn);
       card.appendChild(actions);
       els.accountsList.appendChild(card);
     }
@@ -760,8 +874,14 @@ export function createAdminController({
   }
 
   async function loadAccounts() {
-    const data = await api.get("/api/admin/accounts");
-    renderAccounts(data.accounts || []);
+    const [accData, tokData] = await Promise.all([
+      api.get("/api/admin/accounts"),
+      api.get("/api/admin/extension/pairing-tokens").catch(() => ({ tokens: [] })),
+    ]);
+    const accounts = accData.accounts || [];
+    renderPairingAccountOptions(accounts);
+    renderPairingTokens(tokData.tokens || []);
+    renderAccounts(accounts);
   }
 
   async function loadKeys() {
@@ -850,6 +970,69 @@ export function createAdminController({
       r.addEventListener("change", updateCookieModeUI);
     }
     els.accountForm.addEventListener("submit", submitAccountForm);
+
+    // Browser extension pairing tokens
+    els.pairingAccountSelect.addEventListener("change", syncPairingModeUI);
+    els.pairingTokenForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const accountId = els.pairingAccountSelect.value.trim() || null;
+      const label = accountId ? null : (els.pairingLabelInput.value.trim() || null);
+      els.createPairingTokenBtn.disabled = true;
+      try {
+        const res = await api.post("/api/admin/extension/pairing-tokens", {
+          account_id: accountId,
+          label,
+        });
+        const tok = res.token || {};
+        const origin =
+          typeof globalThis.window !== "undefined" &&
+          globalThis.window.location &&
+          globalThis.window.location.origin
+            ? globalThis.window.location.origin
+            : "";
+        els.pairingServiceUrl.textContent = origin;
+        els.oneTimePairingToken.textContent = res.pairing_token || "";
+        const modeDesc = tok.account_id
+          ? `模式：刷新已有账号 ${tok.account_id}（保留原有配置）`
+          : "模式：导入为新账号（默认禁用，导入后请先探测再手动启用）";
+        const expDesc = tok.expires_at ? ` · 有效期至 ${formatTimestamp(tok.expires_at)}` : "";
+        els.oneTimePairingMeta.textContent = `${modeDesc}${expDesc}`;
+        els.oneTimePairingBanner.classList.remove("is-hidden");
+        if (!accountId) {
+          els.pairingLabelInput.value = "";
+        }
+        await loadAccounts();
+        toast("一次性配对令牌已生成（5 分钟有效）", "ok");
+      } catch (err) {
+        toast(err.message || "生成配对令牌失败", "error");
+      } finally {
+        els.createPairingTokenBtn.disabled = false;
+      }
+    });
+
+    els.copyPairingUrlBtn.addEventListener("click", async () => {
+      const val = els.pairingServiceUrl.textContent;
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        toast("已复制服务地址", "ok");
+      } catch {
+        toast("剪贴板复制失败，请手动选中复制", "error");
+      }
+    });
+
+    els.copyPairingTokenBtn.addEventListener("click", async () => {
+      const val = els.oneTimePairingToken.textContent;
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        toast("已复制一次性配对令牌", "ok");
+      } catch {
+        toast("剪贴板复制失败，请手动选中复制", "error");
+      }
+    });
+
+    els.dismissPairingTokenBtn.addEventListener("click", clearOneTimePairingToken);
 
     // Keys
     els.createKeyForm.addEventListener("submit", async (e) => {
@@ -975,6 +1158,7 @@ export function createAdminController({
     setServiceInfo,
     reset() {
       clearOneTimeKey();
+      clearOneTimePairingToken();
       clearAdminError();
       closeAccountModal();
       state.logsOffset = 0;

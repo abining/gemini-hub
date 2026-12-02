@@ -285,10 +285,86 @@
           <div class="info-callout">
             <div>
               <strong>凭据安全边界</strong>
-              <p class="muted-xs">仅支持手动导入本人授权账号 Cookie（推荐从 Firefox 或独立隐私窗口获取）。本面板绝不自动抓取本地浏览器 Cookie，也不收集 Google 账号密码；所有 Cookie 使用 AES-256-GCM 加密存储并永不回显明文。</p>
+              <p class="muted-xs">仅支持手动导入本人授权账号 Cookie 或通过下方浏览器扩展显式配对导入。本面板绝不自动抓取本地浏览器 Cookie，也不收集 Google 账号密码；所有 Cookie 使用 AES-256-GCM 加密存储并永不回显明文。</p>
             </div>
             <button id="add-account-btn" type="button" class="btn btn-primary">+ 添加账号</button>
           </div>
+
+          <div class="card extension-import-card">
+            <div class="section-header">
+              <div>
+                <h3>浏览器扩展显式导入（Chrome / Edge MV3）</h3>
+                <p class="muted-xs">下载扩展后在浏览器显式点击导入，仅读取当前 Gemini 标签页的 <code>__Secure-1PSID</code> 与可选 <code>__Secure-1PSIDTS</code>。新导入账号默认处于<b>已禁用</b>状态；导入成功<b>仅表示已保存，尚未验证有效</b>，请点击下方「探测」并确认后手动「启用」。</p>
+              </div>
+              <a id="ext-download-link" href="/api/admin/extension/download" download="gemini-hub-extension.zip" class="btn btn-ghost btn-sm">下载浏览器扩展 (.zip)</a>
+            </div>
+
+            <form id="pairing-token-form" class="form-grid-3 top-gap">
+              <label class="field">
+                <span class="field-label">导入模式 / 目标账号</span>
+                <select id="pairing-account-select">
+                  <option value="">新建账号（默认禁用，需探测后手动启用）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">新账号标签（可选，刷新已有账号时保留原配置）</span>
+                <input id="pairing-label-input" type="text" maxlength="120" placeholder="例如：主账号 A">
+              </label>
+              <div class="field field-align-end">
+                <button id="create-pairing-token-btn" type="submit" class="btn btn-primary">生成一次性配对令牌（5 分钟）</button>
+              </div>
+            </form>
+
+            <div id="one-time-pairing-banner" class="one-time-key-banner top-gap is-hidden" role="status">
+              <div class="one-time-key-head">
+                <strong>一次性配对令牌已生成（仅显示这一次，5 分钟内单次有效）</strong>
+                <span id="one-time-pairing-meta" class="muted-xs"></span>
+              </div>
+              <div class="one-time-key-box">
+                <span class="field-label">服务地址</span>
+                <code id="pairing-service-url" class="mono-code"></code>
+                <button id="copy-pairing-url-btn" type="button" class="btn btn-ghost btn-sm">复制地址</button>
+              </div>
+              <div class="one-time-key-box">
+                <span class="field-label">配对令牌</span>
+                <code id="one-time-pairing-token" class="mono-code"></code>
+                <button id="copy-pairing-token-btn" type="button" class="btn btn-primary btn-sm">复制令牌</button>
+                <button id="dismiss-pairing-token-btn" type="button" class="btn btn-ghost btn-sm">我已保存，清除显示</button>
+              </div>
+            </div>
+
+            <div id="pairing-tokens-wrap" class="top-gap is-hidden">
+              <div class="section-header">
+                <span class="field-label">待使用配对令牌（仅展示脱敏元信息）</span>
+              </div>
+              <div class="table-wrap top-gap-sm">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>令牌 ID</th>
+                      <th>模式 / 目标账号</th>
+                      <th>标签</th>
+                      <th>过期时间</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pairing-tokens-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <details class="ext-steps top-gap">
+              <summary>查看浏览器扩展安装与导入步骤</summary>
+              <ol class="plain-list muted-xs">
+                <li>点击右上角「下载浏览器扩展 (.zip)」并解压到固定目录。</li>
+                <li>在 Chrome 打开 <code>chrome://extensions</code>（或 Edge 打开 <code>edge://extensions</code>），开启「开发者模式」并「加载已解压的扩展程序」。</li>
+                <li>在要导入的浏览器窗口登录 <code>https://gemini.google.com/</code> 并保持该标签页处于活动状态（无痕/InPrivate 窗口需在扩展详情开启「允许在无痕模式下运行」）。</li>
+                <li>生成上方一次性配对令牌后，点击浏览器扩展图标填写服务地址与令牌，确认单源权限并点击导入。</li>
+                <li>回到本页点击「刷新数据」，对新账号执行「探测」，确认模型与状态正常后手动点击「启用」（多账号会自动参与现有池调度）。</li>
+              </ol>
+            </details>
+          </div>
+
           <div id="accounts-list" class="cards-grid"></div>
         </section>
 

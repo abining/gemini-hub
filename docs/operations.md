@@ -127,4 +127,4 @@ sudo ./scripts/rollback.sh \
   1. 在 `/opt/gemini-hub/.env` 中用单引号设置新的 `HUB_ADMIN_PASSWORD_HASH='scrypt$...'`（可借助 `python3 -c 'import hashlib,secrets,getpass; ...'` 生成），临时将 `HUB_ADMIN_PASSWORD_SYNC=true`；
   2. 执行 `docker compose up -d --no-build --pull never gemini-hub` 重启应用使新哈希生效；
   3. **立即**将 `.env` 中 `HUB_ADMIN_PASSWORD_SYNC` 改回 `false` 并再次重启，防止后续配置覆盖管理员改密结果。
-- **账号 Cookie 失效/风控**：在后台禁用或更新受影响账号 Cookie 并执行探测（Probe），调度器会以排空语义在现有请求结束后平滑切换至新凭据，无需重启容器。
+- **账号 Cookie 失效/风控**：在后台禁用或更新受影响账号 Cookie 并执行探测（Probe），调度器会以排空语义在现有请求结束后平滑切换至新凭据，无需重启容器。如需用浏览器扩展续期，可在「账号池管理」选择对应账号生成「刷新已有账号」一次性配对令牌（5 分钟单次有效），导入时会保留原有的标签、权重、并发上限、代理、指纹与启用状态。

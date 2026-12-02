@@ -60,11 +60,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify frontend directory exists
+      - name: Verify frontend and extension directories exist
         run: |
           set -euo pipefail
           if [[ ! -d web ]]; then
             echo "ERROR: web/ directory is missing. Complete frontend delivery before building the image." >&2
+            exit 1
+          fi
+          if [[ ! -d extension ]]; then
+            echo "ERROR: extension/ directory is missing. Complete extension delivery before building the image." >&2
             exit 1
           fi
 
@@ -193,6 +197,21 @@ jobs:
           v1_code, _ = fetch("/v1/models")
           assert v1_code == 401, v1_code
 
+          ext_dl_code, _ = fetch("/api/admin/extension/download")
+          assert ext_dl_code == 401, ext_dl_code
+
+          ext_imp_req = urllib.request.Request(
+              base + "/api/extension/import",
+              method="POST",
+              data=b"{}",
+              headers={"Content-Type": "application/json"},
+          )
+          try:
+              with urllib.request.urlopen(ext_imp_req, timeout=4) as ext_resp:
+                  raise SystemExit(f"Unexpected unauthenticated /api/extension/import status {ext_resp.status}")
+          except urllib.error.HTTPError as err:
+              assert err.code == 401, err.code
+
           with urllib.request.urlopen(base + "/", timeout=4) as home_resp:
               assert home_resp.status == 200
               home_html = home_resp.read().decode("utf-8")
@@ -212,6 +231,9 @@ jobs:
                   "hub/main.py",
                   "hub/frontend.py",
                   "web/index.html",
+                  "extension/manifest.json",
+                  "extension/popup.html",
+                  "extension/popup.js",
                   "pyproject.toml",
                   "uv.lock",
                   "Dockerfile",
@@ -219,6 +241,7 @@ jobs:
                   "LICENSE",
                   "THIRD_PARTY_NOTICES.md",
                   "scripts/package-source.py",
+                  "scripts/package-extension.py",
               ):
                   assert req in names, f"Missing {req} in /source archive"
               for forbidden in (".env", "secrets/master.key", "data/hub.db"):
@@ -258,7 +281,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/source-delivery"
-          python3 scripts/package-source.py --root . --output "$RUNNER_TEMP/source-delivery/gemini-hub-source.tar.gz"
+          python3 scripts/package-source.py --root . --output "$RUNNER_TEMP/source-delivery/gemini-hub-source.tar.gz" --require-extension
           cd "$RUNNER_TEMP/source-delivery"
           sha256sum gemini-hub-source.tar.gz > SHA256SUMS
           python3 - <<'PY'
@@ -266,6 +289,7 @@ jobs:
           with tarfile.open("gemini-hub-source.tar.gz", "r:gz") as tf:
               names = {m.name for m in tf.getmembers()}
           assert "hub/frontend.py" in names and "LICENSE" in names
+          assert "extension/manifest.json" in names and "scripts/package-extension.py" in names
           assert not any(
               n == ".env" or n.startswith(("secrets/", "data/", "work/", "outputs/", "tests/"))
               for n in names

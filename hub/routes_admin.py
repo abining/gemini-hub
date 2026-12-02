@@ -5,11 +5,12 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from .crypto import normalize_cookie_input
-from .security import AdminSession, require_admin_session, require_csrf
+from .extension_archive import build_extension_zip_bytes, list_extension_files
+from .security import PAIRING_TOKEN_TTL_SECONDS, AdminSession, require_admin_session, require_csrf
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
 
@@ -54,6 +55,11 @@ class RuntimeSettingsUpdatePayload(BaseModel):
     max_failover_attempts: int | None = Field(default=None, ge=1, le=10)
     account_timeout_s: float | None = Field(default=None, ge=1.0, le=300.0)
     strict_affinity: bool | None = Field(default=None)
+
+
+class PairingTokenCreatePayload(BaseModel):
+    account_id: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    label: str | None = Field(default=None, max_length=120)
 
 
 # --- Accounts ---
@@ -345,3 +351,85 @@ async def update_settings(
     updates = {k: getattr(payload, k) for k in payload.model_fields_set}
     request.app.state.db.update_runtime_settings(updates)
     return await get_settings(request, _)
+
+
+# --- Browser Extension Download & Pairing Tokens ---
+
+
+@router.get("/extension/download")
+async def download_extension_zip(
+    request: Request,
+    _: AdminSession = Depends(require_admin_session),
+):
+    ext_dir = request.app.state.extension_dir
+    try:
+        zip_bytes = build_extension_zip_bytes(ext_dir)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Extension package not found.") from None
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="gemini-hub-extension.zip"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/extension/files")
+async def list_extension_package_files(
+    request: Request,
+    _: AdminSession = Depends(require_admin_session),
+):
+    ext_dir = request.app.state.extension_dir
+    try:
+        files = list_extension_files(ext_dir)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Extension package not found.") from None
+    return {"files": files}
+
+
+@router.get("/extension/pairing-tokens")
+async def list_pairing_tokens(
+    request: Request,
+    _: AdminSession = Depends(require_admin_session),
+):
+    tokens = [t.to_public() for t in request.app.state.db.list_active_pairing_tokens()]
+    return {"tokens": tokens}
+
+
+@router.post("/extension/pairing-tokens", status_code=status.HTTP_201_CREATED)
+async def create_pairing_token(
+    payload: PairingTokenCreatePayload,
+    request: Request,
+    response: Response,
+    _: AdminSession = Depends(require_csrf),
+):
+    db = request.app.state.db
+    try:
+        raw_token, record = db.create_pairing_token(
+            account_id=payload.account_id,
+            label="" if payload.account_id else (payload.label or ""),
+            ttl_seconds=PAIRING_TOKEN_TTL_SECONDS,
+        )
+    except KeyError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Account not found.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "pairing_token": raw_token,
+        "ttl_seconds": PAIRING_TOKEN_TTL_SECONDS,
+        "token": record.to_public(),
+    }
+
+
+@router.delete("/extension/pairing-tokens/{token_id}")
+async def revoke_pairing_token(
+    token_id: str,
+    request: Request,
+    _: AdminSession = Depends(require_csrf),
+):
+    revoked = request.app.state.db.revoke_pairing_token(token_id)
+    if not revoked:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Pairing token not found.")
+    return {"revoked": True, "id": token_id}

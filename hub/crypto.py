@@ -129,3 +129,46 @@ def normalize_cookie_input(
     header = "; ".join(f"{k}={v}" for k, v in pairs.items())
     fingerprint = hashlib.sha256(psid.encode("utf-8")).hexdigest()[:16]
     return header, psid, psidts, fingerprint
+
+
+EXTENSION_COOKIE_WHITELIST: frozenset[str] = frozenset({"__Secure-1PSID", "__Secure-1PSIDTS"})
+
+
+def normalize_extension_cookies(cookies: object) -> tuple[str, str, str | None, str]:
+    """Strictly validate extension-imported cookies against the explicit whitelist.
+
+    Only `__Secure-1PSID` (required) and `__Secure-1PSIDTS` (optional) are permitted.
+    Error messages are intentionally generic and never echo cookie names or values.
+    """
+    if not isinstance(cookies, dict) or not cookies:
+        raise ValueError("Cookie payload must be a non-empty object.")
+
+    for key in cookies:
+        if not isinstance(key, str) or key not in EXTENSION_COOKIE_WHITELIST:
+            raise ValueError("Only __Secure-1PSID and optional __Secure-1PSIDTS cookies are permitted.")
+
+    def _clean_cookie_value(raw: object) -> str | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            raise ValueError("Invalid cookie value format.")
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        if ";" in cleaned or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+            raise ValueError("Invalid cookie value format.")
+        return cleaned
+
+    psid = _clean_cookie_value(cookies.get("__Secure-1PSID"))
+    if not psid:
+        raise ValueError("Cookie payload must contain a valid __Secure-1PSID value.")
+
+    psidts = _clean_cookie_value(cookies.get("__Secure-1PSIDTS")) if "__Secure-1PSIDTS" in cookies else None
+
+    pairs: dict[str, str] = {"__Secure-1PSID": psid}
+    if psidts:
+        pairs["__Secure-1PSIDTS"] = psidts
+
+    header = "; ".join(f"{k}={v}" for k, v in pairs.items())
+    fingerprint = hashlib.sha256(psid.encode("utf-8")).hexdigest()[:16]
+    return header, psid, psidts, fingerprint

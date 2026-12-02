@@ -2,10 +2,10 @@
 """Create a reproducible, credential-free AGPL-3.0 corresponding source tarball.
 
 Strictly packages only an explicit allowlist of source, dependency lock, build,
-and license files (`app/`, `hub/`, `web/`, `scripts/` non-test utilities,
-`pyproject.toml`, `uv.lock`, `Dockerfile`, `compose.yaml`, `.dockerignore`,
-`.gitignore`, `.env.example`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`,
-and `.github/workflows/image.yml`).
+and license files (`app/`, `hub/`, `web/`, `extension/` when present,
+`scripts/` non-test utilities, `pyproject.toml`, `uv.lock`, `Dockerfile`,
+`compose.yaml`, `.dockerignore`, `.gitignore`, `.env.example`, `README.md`,
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `.github/workflows/image.yml`).
 
 Explicitly excludes `.env` / `.env.*` (except `.env.example`), `secrets/`,
 runtime `data/`, `backups/`, `cookies/`, `work/`, `outputs/`, `specs/`, `tests/`,
@@ -43,6 +43,10 @@ ALLOWED_DIRS: tuple[str, ...] = (
     "hub",
     "web",
     "scripts",
+)
+
+ALLOWED_OPTIONAL_DIRS: tuple[str, ...] = (
+    "extension",
 )
 
 EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
@@ -102,7 +106,12 @@ def _is_forbidden(rel: PurePosixPath) -> bool:
     return False
 
 
-def collect_allowlisted_files(root: Path, output_path: Path | None = None) -> list[tuple[Path, str]]:
+def collect_allowlisted_files(
+    root: Path,
+    output_path: Path | None = None,
+    *,
+    require_extension: bool = False,
+) -> list[tuple[Path, str]]:
     """Collect sorted `(source_path, archive_arcname)` pairs under `root`."""
     resolved_root = root.resolve()
     resolved_output = output_path.resolve() if output_path is not None else None
@@ -147,10 +156,7 @@ def collect_allowlisted_files(root: Path, output_path: Path | None = None) -> li
         if candidate.exists() or candidate.is_symlink():
             _add_file(candidate, opt_rel, required=False)
 
-    for dir_rel in ALLOWED_DIRS:
-        base_dir = resolved_root / dir_rel
-        if not base_dir.is_dir() or base_dir.is_symlink():
-            raise FileNotFoundError(f"Missing required corresponding source directory: {base_dir}")
+    def _walk_allowed_dir(base_dir: Path) -> None:
         for current, dirnames, filenames in os.walk(base_dir, topdown=True, followlinks=False):
             current_path = Path(current)
             rel_dir = current_path.relative_to(resolved_root)
@@ -171,14 +177,36 @@ def collect_allowlisted_files(root: Path, output_path: Path | None = None) -> li
                 arc = PurePosixPath(*(rel_dir.parts + (fname,))).as_posix()
                 _add_file(file_path, arc, required=False)
 
+    for dir_rel in ALLOWED_DIRS:
+        base_dir = resolved_root / dir_rel
+        if not base_dir.is_dir() or base_dir.is_symlink():
+            raise FileNotFoundError(f"Missing required corresponding source directory: {base_dir}")
+        _walk_allowed_dir(base_dir)
+
+    for dir_rel in ALLOWED_OPTIONAL_DIRS:
+        base_dir = resolved_root / dir_rel
+        if base_dir.is_symlink() or not base_dir.is_dir():
+            if require_extension and dir_rel == "extension":
+                raise FileNotFoundError(f"Missing required extension source directory: {base_dir}")
+            continue
+        _walk_allowed_dir(base_dir)
+
     return [(collected[arc], arc) for arc in sorted(collected)]
 
 
-def build_source_archive(root: Path, output_path: Path) -> list[str]:
+def build_source_archive(
+    root: Path,
+    output_path: Path,
+    *,
+    require_extension: bool = False,
+) -> list[str]:
     """Build deterministic gzip tarball at `output_path` and return archived member paths."""
     resolved_root = root.resolve()
     resolved_output = output_path.resolve()
-    entries = collect_allowlisted_files(resolved_root, resolved_output)
+    if require_extension:
+        entries = collect_allowlisted_files(resolved_root, resolved_output, require_extension=True)
+    else:
+        entries = collect_allowlisted_files(resolved_root, resolved_output)
 
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     tmp_output = resolved_output.with_name(f".{resolved_output.name}.tmp.{os.getpid()}")
@@ -223,9 +251,14 @@ def main() -> int:
         default=default_root / "dist" / "gemini-hub-source.tar.gz",
         help="Output .tar.gz path.",
     )
+    parser.add_argument(
+        "--require-extension",
+        action="store_true",
+        help="Fail if the extension/ directory is missing or invalid.",
+    )
     args = parser.parse_args()
 
-    archived = build_source_archive(args.root, args.output)
+    archived = build_source_archive(args.root, args.output, require_extension=args.require_extension)
     print(f"[ok] Packaged {len(archived)} allowlisted source files into {args.output}")
     return 0
 

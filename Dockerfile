@@ -17,9 +17,11 @@ COPY .github/workflows/image.yml /src/.github/workflows/image.yml
 COPY app/ /src/app/
 COPY hub/ /src/hub/
 COPY web/ /src/web/
+COPY extension/ /src/extension/
 COPY scripts/ /src/scripts/
 
-RUN python3 /src/scripts/package-source.py --root /src --output /tmp/gemini-hub-source.tar.gz
+RUN python3 /src/scripts/package-source.py --root /src --output /tmp/gemini-hub-source.tar.gz --require-extension \
+    && python3 /src/scripts/package-extension.py --root /src/extension --output /tmp/gemini-hub-extension.zip
 
 
 FROM python:3.13-slim-trixie AS runtime
@@ -80,6 +82,8 @@ COPY app/ app/
 COPY hub/ hub/
 # Ship the same-origin frontend and its vendored dependencies.
 COPY web/ web/
+# Ship the MV3 browser extension for allowlisted ZIP packaging/download.
+COPY extension/ extension/
 
 USER 10001:10001
 

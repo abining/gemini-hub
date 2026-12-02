@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -25,6 +26,7 @@ from .redaction import configure_logging, redact_secrets
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_chats import router as chats_router
+from .routes_extension import router as extension_router
 from .routes_health import router as health_router
 from .routes_openai import router as openai_router
 from .scheduler import AccountPoolScheduler
@@ -90,6 +92,7 @@ def create_hub_app(
     *,
     provider_factory: ProviderFactory | None = None,
     configure_logs: bool = False,
+    extension_dir: Path | None = None,
 ) -> FastAPI:
     """Create the Gemini Hub FastAPI application.
 
@@ -153,6 +156,9 @@ def create_hub_app(
     app.state.lmdb_store = lmdb_store
     app.state.chat_service = chat_service
     app.state.provider_factory = factory
+    app.state.extension_dir = (
+        extension_dir or (Path(__file__).resolve().parent.parent / "extension")
+    ).resolve()
 
     app.add_middleware(RequestBodyLimitMiddleware, max_body_bytes=cfg.max_request_body_bytes)
     _register_exception_handlers(app)
@@ -160,6 +166,7 @@ def create_hub_app(
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(extension_router)
     app.include_router(chats_router)
     app.include_router(openai_router)
 

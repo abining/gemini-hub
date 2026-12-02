@@ -14,7 +14,11 @@ from typing import Any
 
 from .crypto import MasterKeyManager
 from .redaction import mask_cookie_summary, mask_proxy_url, redact_secrets
-from .security import AdminSession, generate_api_key, hash_token
+from .security import AdminSession, PAIRING_TOKEN_TTL_SECONDS, generate_api_key, generate_pairing_token, hash_token
+
+
+class PairingTokenError(ValueError):
+    """Raised when an extension pairing token is invalid, expired, or already redeemed."""
 
 
 @dataclass(slots=True)
@@ -151,6 +155,29 @@ class MessageRecord:
         }
 
 
+@dataclass(slots=True)
+class PairingTokenRecord:
+    id: str
+    account_id: str | None
+    label: str
+    created_at: float
+    expires_at: float
+    redeemed_at: float | None
+    redeemed_account_id: str | None
+
+    def to_public(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "account_id": self.account_id,
+            "mode": "refresh_existing" if self.account_id else "create_disabled",
+            "label": self.label,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "redeemed_at": self.redeemed_at,
+            "redeemed_account_id": self.redeemed_account_id,
+        }
+
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS admin_config (
     key TEXT PRIMARY KEY,
@@ -256,6 +283,19 @@ CREATE TABLE IF NOT EXISTS request_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS extension_pairing_tokens (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    redeemed_at REAL,
+    redeemed_account_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pairing_tokens_expires ON extension_pairing_tokens(expires_at);
 """
 
 
@@ -814,6 +854,212 @@ class HubDatabase:
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
             return self._row_to_api_key(row) if row else None
+
+    # --- Browser Extension Pairing Tokens ---
+
+    @staticmethod
+    def _row_to_pairing_token(row: sqlite3.Row) -> PairingTokenRecord:
+        return PairingTokenRecord(
+            id=row["id"],
+            account_id=row["account_id"],
+            label=row["label"],
+            created_at=float(row["created_at"]),
+            expires_at=float(row["expires_at"]),
+            redeemed_at=float(row["redeemed_at"]) if row["redeemed_at"] is not None else None,
+            redeemed_account_id=row["redeemed_account_id"],
+        )
+
+    def create_pairing_token(
+        self,
+        *,
+        account_id: str | None = None,
+        label: str = "",
+        ttl_seconds: int = PAIRING_TOKEN_TTL_SECONDS,
+        now: float | None = None,
+    ) -> tuple[str, PairingTokenRecord]:
+        ts = time.time() if now is None else now
+        raw_token, token_hash = generate_pairing_token()
+        pid = f"pair_{uuid.uuid4().hex[:12]}"
+        expires_at = ts + max(1, int(ttl_seconds))
+        clean_label = label.strip()[:120]
+
+        with self._lock:
+            if account_id is not None and self.get_account(account_id) is None:
+                raise KeyError(account_id)
+            self._conn.execute(
+                "DELETE FROM extension_pairing_tokens WHERE expires_at <= ?",
+                (ts - 86400,),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO extension_pairing_tokens(
+                    id, token_hash, account_id, label, created_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (pid, token_hash, account_id, clean_label, ts, expires_at),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT id, account_id, label, created_at, expires_at, redeemed_at, redeemed_account_id
+                FROM extension_pairing_tokens WHERE id = ?
+                """,
+                (pid,),
+            ).fetchone()
+            assert row is not None
+            return raw_token, self._row_to_pairing_token(row)
+
+    def list_active_pairing_tokens(self, now: float | None = None) -> list[PairingTokenRecord]:
+        ts = time.time() if now is None else now
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, account_id, label, created_at, expires_at, redeemed_at, redeemed_account_id
+                FROM extension_pairing_tokens
+                WHERE redeemed_at IS NULL AND expires_at > ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (ts,),
+            ).fetchall()
+            return [self._row_to_pairing_token(r) for r in rows]
+
+    def revoke_pairing_token(self, token_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM extension_pairing_tokens WHERE id = ? AND redeemed_at IS NULL",
+                (token_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def verify_pairing_token_active(
+        self, raw_token: str, now: float | None = None
+    ) -> PairingTokenRecord | None:
+        """Read-only active-token check; single redemption must still enforce atomicity."""
+        if not raw_token:
+            return None
+        ts = time.time() if now is None else now
+        token_hash = hash_token(raw_token)
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, account_id, label, created_at, expires_at, redeemed_at, redeemed_account_id
+                FROM extension_pairing_tokens
+                WHERE token_hash = ? AND redeemed_at IS NULL AND expires_at > ?
+                """,
+                (token_hash, ts),
+            ).fetchone()
+            return self._row_to_pairing_token(row) if row else None
+
+    def redeem_pairing_token_and_upsert_account(
+        self,
+        *,
+        raw_token: str,
+        cookie_header: str,
+        psid: str,
+        has_psidts: bool,
+        fingerprint: str,
+        crypto: MasterKeyManager,
+        label: str | None = None,
+        now: float | None = None,
+    ) -> tuple[AccountRecord, str]:
+        """Atomically redeem a one-use pairing token and create or refresh an account."""
+        ts = time.time() if now is None else now
+        token_hash = hash_token(raw_token)
+        preview = mask_cookie_summary(psid, has_psidts)
+
+        with self._lock:
+            if self._conn.in_transaction:
+                self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._conn.execute(
+                    """
+                    UPDATE extension_pairing_tokens
+                    SET redeemed_at = ?
+                    WHERE token_hash = ?
+                      AND redeemed_at IS NULL
+                      AND expires_at > ?
+                    """,
+                    (ts, token_hash, ts),
+                )
+                if cur.rowcount != 1:
+                    raise PairingTokenError("Invalid, expired, or already used pairing token.")
+
+                tok_row = self._conn.execute(
+                    "SELECT id, account_id, label FROM extension_pairing_tokens WHERE token_hash = ?",
+                    (token_hash,),
+                ).fetchone()
+                if tok_row is None:
+                    raise PairingTokenError("Invalid, expired, or already used pairing token.")
+
+                token_id: str = tok_row["id"]
+                bound_account_id: str | None = tok_row["account_id"]
+                token_label: str = (tok_row["label"] or "").strip()
+
+                if bound_account_id is not None:
+                    existing_row = self._conn.execute(
+                        "SELECT * FROM accounts WHERE id = ?",
+                        (bound_account_id,),
+                    ).fetchone()
+                    if existing_row is None:
+                        raise PairingTokenError("Target account no longer exists.")
+                    existing = self._row_to_account(existing_row)
+                    encrypted = crypto.encrypt(cookie_header, aad=f"account:{existing.id}")
+                    next_status = "unknown" if existing.enabled else "disabled"
+                    # Preserve existing label, proxy, impersonate, enabled, weight, and max_concurrency.
+                    self._conn.execute(
+                        """
+                        UPDATE accounts
+                        SET encrypted_cookies = ?,
+                            cookie_preview = ?,
+                            cookie_fingerprint = ?,
+                            cooldown_until = 0,
+                            consecutive_failures = 0,
+                            last_error = NULL,
+                            status = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (encrypted, preview, fingerprint, next_status, ts, existing.id),
+                    )
+                    target_account_id = existing.id
+                    mode = "refreshed"
+                else:
+                    aid = f"acc_{uuid.uuid4().hex[:12]}"
+                    ext_label = (label or "").strip()
+                    final_label = (ext_label or token_label or f"浏览器导入 {aid[-6:]}")[:120]
+                    encrypted = crypto.encrypt(cookie_header, aad=f"account:{aid}")
+                    self._conn.execute(
+                        """
+                        INSERT INTO accounts(
+                            id, label, encrypted_cookies, cookie_preview, cookie_fingerprint,
+                            proxy, impersonate, enabled, weight, max_concurrency, status,
+                            created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, 1, 'disabled', ?, ?)
+                        """,
+                        (aid, final_label, encrypted, preview, fingerprint, ts, ts),
+                    )
+                    target_account_id = aid
+                    mode = "created_disabled"
+
+                self._conn.execute(
+                    "UPDATE extension_pairing_tokens SET redeemed_account_id = ? WHERE id = ?",
+                    (target_account_id, token_id),
+                )
+                self._conn.commit()
+
+                acc_row = self._conn.execute(
+                    "SELECT * FROM accounts WHERE id = ?",
+                    (target_account_id,),
+                ).fetchone()
+                assert acc_row is not None
+                return self._row_to_account(acc_row), mode
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     # --- UI Conversations & Messages ---
 

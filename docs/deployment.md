@@ -171,6 +171,8 @@ curl -i http://127.0.0.1:18620/v1/models
 ## 7. 首次导入账号边界说明
 
 1. 管理员通过 `https://gemini.example.com` 登录管理后台（若采用 `--skip-admin`，请立即完成首次 `/api/auth/setup` 设置并验证登录态）。
-2. 在安全浏览器（推荐 Firefox 独立隐私窗口）登录用户本人授权的 Google 账号并打开 `gemini.google.com`，复制请求头中的 `Cookie`（必须包含 `__Secure-1PSID`，建议含 `__Secure-1PSIDTS`），之后直接关闭隐私窗口（**不要点击退出登录**）。
-3. 在管理后台「账号管理」粘贴导入，执行「探测（Probe）」确认 `account_status == AVAILABLE` 与可用模型列表，并设置合理权重与单账号并发上限（推荐初始 `max_concurrency = 1`）。
-4. 导入且健康后，`GET /ready` 将自动变为 HTTP `200`。
+2. 导入方式二选一（均禁止后台自动提取或收集 Google 账号密码）：
+   - **方式 A（手工粘贴）**：在安全浏览器（推荐 Firefox 独立隐私窗口）登录用户本人授权的 Google 账号并打开 `gemini.google.com`，复制请求头中的 `Cookie`（必须包含 `__Secure-1PSID`，建议含 `__Secure-1PSIDTS`），之后直接关闭隐私窗口（**不要点击退出登录**）。
+   - **方式 B（MV3 浏览器扩展显式导入）**：在管理后台「账号池管理」点击「下载浏览器扩展 (.zip)」并加载到 Chrome/Edge（详情见扩展包内 `安装说明.txt`）；生成 **5 分钟一次性配对令牌** 后，在已登录 `https://gemini.google.com/` 的活动标签页显式点击扩展导入（仅读取白名单 Cookie 并请求单个目标源权限）。
+3. 通过扩展导入的新账号默认处于**已禁用**状态，且「导入成功」**仅代表保存成功，不代表登录态有效**。请在管理后台「账号池管理」执行「探测（Probe）」确认 `account_status == AVAILABLE` 与可用模型列表，设置合理权重与单账号并发上限（推荐初始 `max_concurrency = 1`），再手动启用账号。
+4. 导入、探测并启用且健康后，`GET /ready` 将自动变为 HTTP `200`。
